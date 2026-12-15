@@ -759,3 +759,9 @@ msgstr ""
 
 msgid "Yes, delete them"
 msgstr ""
+
+msgid "Reconnect"
+msgstr ""
+
+msgid "reconnecting the subscription"
+msgstr ""

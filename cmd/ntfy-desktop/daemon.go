@@ -143,6 +143,17 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// started with the subscription and taken out when it ends.
 	gate := pause.New()
 
+	// Reconnecting is dropping the subscription and asking again, not restarting
+	// the service: the cursor is re-read from disk, so a change made while the
+	// client was running takes effect on the spot.
+	reconnect := make(chan struct{}, 1)
+	requestReconnect := func() {
+		select {
+		case reconnect <- struct{}{}:
+		default: // one request is enough: a second would reconnect again for nothing
+		}
+	}
+
 	trayIcon, stopTray := startTray(runCtx, log, tr, cancel)
 	defer stopTray()
 
@@ -150,7 +161,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// seconds instead of on every message: a burst of fifty would otherwise be
 	// fifty menu rewrites, and nobody reads faster than that.
 	if trayIcon != nil && store != nil {
-		go refreshTray(runCtx, log, tr, store, gate, trayIcon, 2*time.Second)
+		go refreshTray(runCtx, log, tr, store, gate, trayIcon, requestReconnect, 2*time.Second)
 	}
 	var wg sync.WaitGroup
 
@@ -177,8 +188,6 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	if since != "" {
 		log.Info("resuming the subscription from the read cursor", "since", since)
 	}
-	client := ntfy.New(cfg, ntfy.WithSince(since))
-	msgs, failures := client.Subscribe(runCtx)
 
 	// Without a dialog tool the messages are still shown; the decisions they
 	// carry are logged instead of asked, because there is nowhere to ask them.
@@ -232,7 +241,40 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		}
 	}
 
-	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted})
+	// Each pass is one subscription: the client is built again with the cursor as
+	// it is on disk now, which is what makes a reconnect worth anything. The loop
+	// ends only when the program does.
+	for {
+		since := ""
+		if cursors != nil {
+			since = cursors.Resume(cfg.Topics)
+		}
+		if since != "" {
+			log.Info("resuming the subscription from the read cursor", "since", since)
+		}
+
+		subCtx, stopSub := context.WithCancel(runCtx)
+		reconnecting := make(chan struct{})
+		go func() {
+			defer close(reconnecting)
+			select {
+			case <-reconnect:
+				log.Info("reconnecting the subscription")
+			case <-subCtx.Done():
+			}
+			stopSub()
+		}()
+
+		client := ntfy.New(cfg, ntfy.WithSince(since))
+		msgs, failures := client.Subscribe(subCtx)
+		supervise(subCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted})
+		stopSub()
+		<-reconnecting
+
+		if runCtx.Err() != nil {
+			return
+		}
+	}
 }
 
 // openHistory opens the store under the user's cache directory. A store that
@@ -504,7 +546,7 @@ func (s trayState) key() string {
 // menu builds the entries. The confirmation lives in the menu itself instead of
 // a dialog: a click that deletes a history deserves a second, explicit one, and
 // a menu confirmation works on a desktop with no kdialog installed.
-func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), cancel func(), gate *pause.Gate, quit func()) []tray.Item {
+func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), cancel func(), reconnect func(), gate *pause.Gate, quit func()) []tray.Item {
 	if s.confirm {
 		return []tray.Item{
 			{ID: 1, Label: fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread), Enabled: false},
@@ -546,6 +588,7 @@ func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), c
 		items = append(items, tray.Item{ID: 20, Label: tr.T("Clear the history"), Enabled: true, OnClick: clear})
 	}
 	items = append(items,
+		tray.Item{ID: 40, Label: tr.T("Reconnect"), Enabled: true, OnClick: reconnect},
 		tray.Item{ID: 21, Separator: true},
 		tray.Item{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: quit},
 	)
@@ -554,7 +597,7 @@ func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), c
 
 // refreshTray keeps the icon saying how many messages are waiting and whether
 // notifications are silenced, and rebuilds the menu when any of that changes.
-func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, every time.Duration) {
+func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, reconnect func(), every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
@@ -598,7 +641,7 @@ func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, sto
 		}
 		cancel := func() { confirm = false; nudge() }
 
-		icon.SetItems(menu(tr, state, clear, confirmClear, cancel, gate, icon.Quit))
+		icon.SetItems(menu(tr, state, clear, confirmClear, cancel, reconnect, gate, icon.Quit))
 		icon.SetTitle(state.status(tr))
 	}
 }

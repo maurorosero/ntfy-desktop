@@ -759,3 +759,9 @@ msgstr "¿Borrar %d mensajes guardados?"
 
 msgid "Yes, delete them"
 msgstr "Sí, borrarlos"
+
+msgid "Reconnect"
+msgstr "Reconectar"
+
+msgid "reconnecting the subscription"
+msgstr "reconectando la suscripción"

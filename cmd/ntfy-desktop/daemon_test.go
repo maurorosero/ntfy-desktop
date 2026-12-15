@@ -571,7 +571,7 @@ func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		refreshTray(ctx, log, tr, count, pause.New(), icon, 10*time.Millisecond)
+		refreshTray(ctx, log, tr, count, pause.New(), icon, func() {}, 10*time.Millisecond)
 		close(done)
 	}()
 
