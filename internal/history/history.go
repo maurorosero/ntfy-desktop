@@ -387,6 +387,41 @@ func (s *Store) Purge(topic string) (int, error) {
 	return removed, nil
 }
 
+// Clear removes every stored message and says how many there were.
+//
+// It walks the directory, for the same reason CountUnread does: a store that has
+// loaded nothing still has files on disk, and clearing only what was loaded
+// would leave yesterday's messages behind.
+//
+// The read cursor is not touched. Clearing the messages is not forgetting how
+// far they were read, and the cursor lives in its own file for exactly this.
+func (s *Store) Clear() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, fmt.Errorf("reading %s: %w", s.dir, err)
+	}
+	removed := 0
+	for _, name := range names {
+		if !strings.HasSuffix(name.Name(), fileSuffix) {
+			continue
+		}
+		topic := strings.TrimSuffix(name.Name(), fileSuffix)
+		tf, err := s.load(topic)
+		if err != nil {
+			return removed, err
+		}
+		removed += len(tf.entries)
+		delete(s.topics, topic)
+		if err := os.Remove(filepath.Join(s.dir, name.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, fmt.Errorf("removing %s: %w", name.Name(), err)
+		}
+	}
+	return removed, nil
+}
+
 // Compact rewrites the topic file with the entries the store keeps, so the
 // records that are no longer needed stop taking space. Add and MarkRead call it
 // on their own once the file grows past the limit plus a quarter.

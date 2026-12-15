@@ -750,3 +750,12 @@ msgstr "Pausar 1 hora"
 
 msgid "Pause for 2 hours"
 msgstr "Pausar 2 horas"
+
+msgid "Clear the history"
+msgstr "Borrar el historial"
+
+msgid "Delete %d stored messages?"
+msgstr "¿Borrar %d mensajes guardados?"
+
+msgid "Yes, delete them"
+msgstr "Sí, borrarlos"

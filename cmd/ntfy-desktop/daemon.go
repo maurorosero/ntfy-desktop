@@ -42,6 +42,7 @@ type recorder interface {
 // waiting. It is an interface so the refresh can be tested without a file.
 type counter interface {
 	CountUnread() int
+	Clear() (int, error)
 }
 
 // cursor is the part of the read state that tells a subscription where to
@@ -149,7 +150,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// seconds instead of on every message: a burst of fifty would otherwise be
 	// fifty menu rewrites, and nobody reads faster than that.
 	if trayIcon != nil && store != nil {
-		go refreshTray(runCtx, tr, store, gate, trayIcon, 2*time.Second)
+		go refreshTray(runCtx, log, tr, store, gate, trayIcon, 2*time.Second)
 	}
 	var wg sync.WaitGroup
 
@@ -485,65 +486,133 @@ func logResults(log *slog.Logger, results <-chan queue.Result, hist recorder) {
 	}
 }
 
+// trayState is what the menu is built from: the number waiting, whether the
+// notifications are silenced, and whether a destructive action is waiting to be
+// confirmed.
+type trayState struct {
+	unread  int
+	paused  bool
+	until   time.Time
+	confirm bool // the person asked to clear and has not answered yet
+}
+
+// key is what has to change for the menu to be rebuilt.
+func (s trayState) key() string {
+	return fmt.Sprintf("%d|%v|%s|%v", s.unread, s.paused, s.until.Format(time.RFC3339), s.confirm)
+}
+
+// menu builds the entries. The confirmation lives in the menu itself instead of
+// a dialog: a click that deletes a history deserves a second, explicit one, and
+// a menu confirmation works on a desktop with no kdialog installed.
+func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), cancel func(), gate *pause.Gate, quit func()) []tray.Item {
+	if s.confirm {
+		return []tray.Item{
+			{ID: 1, Label: fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread), Enabled: false},
+			{ID: 2, Separator: true},
+			{ID: 30, Label: tr.T("Yes, delete them"), Enabled: true, OnClick: confirmClear},
+			{ID: 31, Label: tr.T("Cancel"), Enabled: true, OnClick: cancel},
+		}
+	}
+
+	status := tr.T("No unread messages")
+	if s.unread > 0 {
+		status = fmt.Sprintf(tr.T("%d unread messages"), s.unread)
+	}
+	if s.paused {
+		status = fmt.Sprintf(tr.T("Paused until %s"), s.until.Local().Format("15:04"))
+	}
+
+	items := []tray.Item{
+		{ID: 1, Label: status, Enabled: false},
+		{ID: 2, Separator: true},
+	}
+	if s.paused {
+		items = append(items, tray.Item{ID: 13, Label: tr.T("Resume notifications"), Enabled: true, OnClick: gate.Resume})
+	} else {
+		for _, p := range []struct {
+			id    int32
+			label string
+			d     time.Duration
+		}{
+			{10, tr.T("Pause for 30 minutes"), 30 * time.Minute},
+			{11, tr.T("Pause for 1 hour"), time.Hour},
+			{12, tr.T("Pause for 2 hours"), 2 * time.Hour},
+		} {
+			d := p.d
+			items = append(items, tray.Item{ID: p.id, Label: p.label, Enabled: true, OnClick: func() { gate.Pause(d) }})
+		}
+	}
+	if s.unread > 0 {
+		items = append(items, tray.Item{ID: 20, Label: tr.T("Clear the history"), Enabled: true, OnClick: clear})
+	}
+	items = append(items,
+		tray.Item{ID: 21, Separator: true},
+		tray.Item{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: quit},
+	)
+	return items
+}
+
 // refreshTray keeps the icon saying how many messages are waiting and whether
-// notifications are silenced.
-//
-// The menu is rebuilt instead of patched: it is a handful of entries, and a
-// rebuilt menu cannot disagree with the state it was built from.
-func refreshTray(ctx context.Context, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, every time.Duration) {
+// notifications are silenced, and rebuilds the menu when any of that changes.
+func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
+	// The actions wake the loop so the menu answers the click at once instead of
+	// waiting for the next tick.
+	wake := make(chan struct{}, 1)
+	nudge := func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+
+	confirm := false
 	last := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-wake:
 		}
 
-		unread := store.CountUnread()
 		until, paused := gate.Paused()
-		key := fmt.Sprintf("%d|%v|%s", unread, paused, until.Format(time.RFC3339))
-		if key == last {
+		state := trayState{unread: store.CountUnread(), paused: paused, until: until, confirm: confirm}
+		if state.key() == last {
 			continue
 		}
-		last = key
+		last = state.key()
 
-		status := tr.T("No unread messages")
-		if unread > 0 {
-			status = fmt.Sprintf(tr.T("%d unread messages"), unread)
-		}
-		if paused {
-			status = fmt.Sprintf(tr.T("Paused until %s"), until.Local().Format("15:04"))
-		}
-
-		items := []tray.Item{
-			{ID: 1, Label: status, Enabled: false},
-			{ID: 2, Separator: true},
-		}
-		if paused {
-			items = append(items, tray.Item{ID: 13, Label: tr.T("Resume notifications"), Enabled: true, OnClick: gate.Resume})
-		} else {
-			for _, p := range []struct {
-				id    int32
-				label string
-				d     time.Duration
-			}{
-				{10, tr.T("Pause for 30 minutes"), 30 * time.Minute},
-				{11, tr.T("Pause for 1 hour"), time.Hour},
-				{12, tr.T("Pause for 2 hours"), 2 * time.Hour},
-			} {
-				d := p.d
-				items = append(items, tray.Item{ID: p.id, Label: p.label, Enabled: true, OnClick: func() { gate.Pause(d) }})
+		clear := func() { confirm = true; nudge() }
+		confirmClear := func() {
+			removed, err := store.Clear()
+			if err != nil {
+				log.Error("clearing the history", "error", err)
+			} else {
+				log.Info("history cleared", "messages", removed)
 			}
+			confirm = false
+			nudge()
 		}
-		items = append(items,
-			tray.Item{ID: 20, Separator: true},
-			tray.Item{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: icon.Quit},
-		)
+		cancel := func() { confirm = false; nudge() }
 
-		icon.SetItems(items)
-		icon.SetTitle(status)
+		icon.SetItems(menu(tr, state, clear, confirmClear, cancel, gate, icon.Quit))
+		icon.SetTitle(state.status(tr))
+	}
+}
+
+// status is the one line the tooltip shows.
+func (s trayState) status(tr *i18n.Translator) string {
+	switch {
+	case s.confirm:
+		return fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread)
+	case s.paused:
+		return fmt.Sprintf(tr.T("Paused until %s"), s.until.Local().Format("15:04"))
+	case s.unread > 0:
+		return fmt.Sprintf(tr.T("%d unread messages"), s.unread)
+	default:
+		return tr.T("No unread messages")
 	}
 }

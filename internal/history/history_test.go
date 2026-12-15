@@ -799,3 +799,40 @@ func TestCountUnreadReadsFromDisk(t *testing.T) {
 		t.Errorf("CountUnread() on a fresh store = %d; want 2", got)
 	}
 }
+
+// TestClearRemovesEveryTopicFromDisk covers the tray action: a store that has
+// loaded nothing must still clear what is on disk.
+func TestClearRemovesEveryTopicFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	for _, m := range []ntfy.Message{
+		{ID: "a1", Event: ntfy.EventMessage, Topic: "ops", Message: "x"},
+		{ID: "a2", Event: ntfy.EventMessage, Topic: "ops", Message: "y"},
+		{ID: "b1", Event: ntfy.EventMessage, Topic: "builds", Message: "z"},
+	} {
+		if err := first.Add(m); err != nil {
+			t.Fatalf("Add() = %v", err)
+		}
+	}
+
+	second, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("reopening = %v", err)
+	}
+	removed, err := second.Clear()
+	if err != nil {
+		t.Fatalf("Clear() = %v; want no error", err)
+	}
+	if removed != 3 {
+		t.Errorf("Clear() removed %d; want 3", removed)
+	}
+	if got := second.CountUnread(); got != 0 {
+		t.Errorf("CountUnread() after Clear() = %d; want 0", got)
+	}
+	if got := second.List(Filter{}); len(got) != 0 {
+		t.Errorf("List() after Clear() = %d entries; want none", len(got))
+	}
+}

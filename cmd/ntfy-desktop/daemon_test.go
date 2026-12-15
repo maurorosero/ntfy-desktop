@@ -531,13 +531,23 @@ func TestSuperviseForgetsTheCursor(t *testing.T) {
 }
 
 // fakeCount is the history side of the tray refresh.
-type fakeCount struct{ n int }
+type fakeCount struct {
+	n       int
+	cleared int
+}
 
 func (f *fakeCount) CountUnread() int { return f.n }
+
+func (f *fakeCount) Clear() (int, error) {
+	removed := f.n
+	f.n, f.cleared = 0, removed
+	return removed, nil
+}
 
 // TestRefreshUnreadWritesTheCountOnTheIcon checks the two things the person
 // sees: the menu entry and the tooltip.
 func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
+	log, _ := newTestLogger()
 	tr := i18n.New("en")
 	count := &fakeCount{n: 3}
 
@@ -561,7 +571,7 @@ func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		refreshTray(ctx, tr, count, pause.New(), icon, 10*time.Millisecond)
+		refreshTray(ctx, log, tr, count, pause.New(), icon, 10*time.Millisecond)
 		close(done)
 	}()
 
