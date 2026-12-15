@@ -6,14 +6,14 @@ An [ntfy](https://ntfy.sh) client for the Linux desktop.
 
 ntfy has a web app, a mobile app and a CLI — but no desktop client for Linux. This project is that
 client: it subscribes to a topic, shows what arrives as native notifications, lets you answer
-requests from a desktop dialog, and publishes messages back.
+requests from a desktop dialog, publishes messages back and lives in the notification area.
 
-**Status: pre-release (0.3.2).** The daemon subscribes, notifies, asks for decisions one at a time
-and runs the chosen action; `publish` and `history` work from the terminal; the client installs as a
-user service that starts with the graphical session. Verified end to end on KDE Plasma 6.6.7
-(Wayland): a message published from another machine opened a dialog with three labelled buttons, the
-click called the endpoint in the message, and the endpoint received it. See the
-[roadmap](#roadmap) for what is still open.
+**Status: 0.4.0.** The daemon subscribes, notifies, asks for decisions one at a time, runs the chosen
+action and keeps a history; `publish`, `history` and `config` work from the terminal; the client
+installs as a user service that starts with the graphical session and puts an icon in the tray.
+Verified end to end on KDE Plasma 6.6.7 (Wayland) and 6.3.6 (X11): a message published from another
+machine raised a notification, the icon showed the count, the menu paused the notifications and the
+alarm played with `pw-play`. See the [roadmap](#roadmap) for what is still open.
 
 ## What it does
 
@@ -27,6 +27,14 @@ click called the endpoint in the message, and the endpoint received it. See the
   target and Markdown when they are asked for.
 - Keeps a local store of the messages received, listed by `ntfy-desktop history`, and recovers what
   arrived while the client was stopped.
+- Remembers how far you read in a cursor of its own, so emptying the history does not make the client
+  read back from the server what you already saw; `history --skip` discards a backlog read somewhere
+  else and `history --mark-read ID` reads up to a message and no further.
+- Lives in the notification area with a StatusNotifierItem: the icon says how many messages are
+  waiting, and its menu pauses the notifications for a while, lists the newest messages by title,
+  clears the history, reconnects and — when it runs as a service — restarts.
+- Makes a sound when a message deserves one, by priority: the desktop is asked for its own sound and,
+  when it ignores it, the client plays a file with `pw-play`, `paplay`, `aplay` or `ffplay`.
 - Runs as a user service from the graphical session, so messages arrive without a terminal open.
 
 ## Platforms
