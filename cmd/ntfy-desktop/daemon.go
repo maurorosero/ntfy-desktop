@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,8 @@ type recorder interface {
 type counter interface {
 	CountUnread() int
 	Clear() (int, error)
+	Recent(n int) []history.Entry
+	MarkReadUpTo(topic string, when time.Time) (int, error)
 }
 
 // cursor is the part of the read state that tells a subscription where to
@@ -537,47 +540,85 @@ func logResults(log *slog.Logger, results <-chan queue.Result, hist recorder) {
 }
 
 // trayState is what the menu is built from: the number waiting, whether the
-// notifications are silenced, and whether a destructive action is waiting to be
-// confirmed.
+// notifications are silenced, whether a destructive action waits for a second
+// click, and the messages the menu can offer.
 type trayState struct {
 	unread  int
 	paused  bool
 	until   time.Time
 	confirm bool // the person asked to clear and has not answered yet
+	recent  []history.Entry
 }
 
 // key is what has to change for the menu to be rebuilt.
 func (s trayState) key() string {
-	return fmt.Sprintf("%d|%v|%s|%v", s.unread, s.paused, s.until.Format(time.RFC3339), s.confirm)
+	var ids strings.Builder
+	for _, e := range s.recent {
+		ids.WriteString(e.ID)
+	}
+	return fmt.Sprintf("%d|%v|%s|%v|%s", s.unread, s.paused, s.until.Format(time.RFC3339), s.confirm, ids.String())
 }
 
-// menu builds the entries. The confirmation lives in the menu itself instead of
-// a dialog: a click that deletes a history deserves a second, explicit one, and
-// a menu confirmation works on a desktop with no kdialog installed.
-func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), cancel func(), reconnect func(), restart func(), asService bool, gate *pause.Gate, quit func()) []tray.Item {
+// status is the one line the tooltip shows.
+func (s trayState) status(tr *i18n.Translator) string {
+	switch {
+	case s.confirm:
+		return fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread)
+	case s.paused:
+		return fmt.Sprintf(tr.T("Paused until %s"), s.until.Local().Format("15:04"))
+	case s.unread > 0:
+		return fmt.Sprintf(tr.T("%d unread messages"), s.unread)
+	default:
+		return tr.T("No unread messages")
+	}
+}
+
+// trayActions is what each entry does. They are passed in instead of captured so
+// the menu can be built and read in a test.
+type trayActions struct {
+	clear     func()
+	confirm   func()
+	cancel    func()
+	reconnect func()
+	restart   func()
+	open      func(history.Entry)
+	quit      func()
+	gate      *pause.Gate
+	asService bool
+}
+
+// menu builds the entries.
+//
+// The confirmation lives in the menu instead of a dialog: a click that deletes a
+// history deserves a second, explicit one, and that works on a desktop with no
+// kdialog installed.
+func menu(tr *i18n.Translator, s trayState, a trayActions) []tray.Item {
 	if s.confirm {
 		return []tray.Item{
 			{ID: 1, Label: fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread), Enabled: false},
 			{ID: 2, Separator: true},
-			{ID: 30, Label: tr.T("Yes, delete them"), Enabled: true, OnClick: confirmClear},
-			{ID: 31, Label: tr.T("Cancel"), Enabled: true, OnClick: cancel},
+			{ID: 30, Label: tr.T("Yes, delete them"), Enabled: true, OnClick: a.confirm},
+			{ID: 31, Label: tr.T("Cancel"), Enabled: true, OnClick: a.cancel},
 		}
 	}
 
-	status := tr.T("No unread messages")
-	if s.unread > 0 {
-		status = fmt.Sprintf(tr.T("%d unread messages"), s.unread)
-	}
-	if s.paused {
-		status = fmt.Sprintf(tr.T("Paused until %s"), s.until.Local().Format("15:04"))
-	}
-
 	items := []tray.Item{
-		{ID: 1, Label: status, Enabled: false},
+		{ID: 1, Label: s.status(tr), Enabled: false},
 		{ID: 2, Separator: true},
 	}
+
+	// The newest messages, by title. A menu can point at a message but it cannot
+	// show its body: a body is what a window would be for.
+	for i, e := range s.recent {
+		entry := e
+		items = append(items, tray.Item{ID: int32(100 + i), Label: entryLabel(entry), Enabled: true, OnClick: func() { a.open(entry) }})
+	}
+	if len(s.recent) > 0 {
+		items = append(items, tray.Item{ID: 22, Separator: true})
+	}
+
 	if s.paused {
-		items = append(items, tray.Item{ID: 13, Label: tr.T("Resume notifications"), Enabled: true, OnClick: gate.Resume})
+		items = append(items, tray.Item{ID: 13, Label: tr.T("Resume notifications"), Enabled: true, OnClick: a.gate.Resume})
 	} else {
 		for _, p := range []struct {
 			id    int32
@@ -589,21 +630,39 @@ func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), c
 			{12, tr.T("Pause for 2 hours"), 2 * time.Hour},
 		} {
 			d := p.d
-			items = append(items, tray.Item{ID: p.id, Label: p.label, Enabled: true, OnClick: func() { gate.Pause(d) }})
+			items = append(items, tray.Item{ID: p.id, Label: p.label, Enabled: true, OnClick: func() { a.gate.Pause(d) }})
 		}
 	}
+
 	if s.unread > 0 {
-		items = append(items, tray.Item{ID: 20, Label: tr.T("Clear the history"), Enabled: true, OnClick: clear})
+		items = append(items, tray.Item{ID: 20, Label: tr.T("Clear the history"), Enabled: true, OnClick: a.clear})
 	}
-	if asService {
-		items = append(items, tray.Item{ID: 50, Label: tr.T("Restart the service"), Enabled: true, OnClick: restart})
+	if a.asService {
+		items = append(items, tray.Item{ID: 50, Label: tr.T("Restart the service"), Enabled: true, OnClick: a.restart})
 	}
 	items = append(items,
-		tray.Item{ID: 40, Label: tr.T("Reconnect"), Enabled: true, OnClick: reconnect},
+		tray.Item{ID: 40, Label: tr.T("Reconnect"), Enabled: true, OnClick: a.reconnect},
 		tray.Item{ID: 21, Separator: true},
-		tray.Item{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: quit},
+		tray.Item{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: a.quit},
 	)
 	return items
+}
+
+// entryLabel is the line a message gets in the menu: its title, or the first
+// line of its body when it has no title, cut so the menu stays a menu.
+func entryLabel(e history.Entry) string {
+	line := strings.TrimSpace(e.Title)
+	if line == "" {
+		line = strings.TrimSpace(strings.SplitN(e.Body, "\n", 2)[0])
+	}
+	if line == "" {
+		line = e.ID
+	}
+	runes := []rune(line)
+	if len(runes) > 42 {
+		line = string(runes[:41]) + "…"
+	}
+	return line
 }
 
 // refreshTray keeps the icon saying how many messages are waiting and whether
@@ -633,52 +692,72 @@ func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, sto
 		}
 
 		until, paused := gate.Paused()
-		state := trayState{unread: store.CountUnread(), paused: paused, until: until, confirm: confirm}
+		state := trayState{unread: store.CountUnread(), paused: paused, until: until, confirm: confirm, recent: store.Recent(5)}
 		if state.key() == last {
 			continue
 		}
 		last = state.key()
 
-		clear := func() { confirm = true; nudge() }
-		confirmClear := func() {
-			removed, err := store.Clear()
-			if err != nil {
-				log.Error("clearing the history", "error", err)
-			} else {
-				log.Info("history cleared", "messages", removed)
-			}
-			confirm = false
-			nudge()
-		}
-		cancel := func() { confirm = false; nudge() }
-
-		restart := func() {
-			// The order leaves in a separate unit because this process is about to
-			// be stopped by the very restart it is asking for.
-			go func() {
-				if err := service.Restart(context.Background(), service.RunnerFunc); err != nil {
-					log.Error("restarting the service", "error", err)
-					return
+		actions := trayActions{
+			gate:      gate,
+			asService: asService,
+			clear:     func() { confirm = true; nudge() },
+			cancel:    func() { confirm = false; nudge() },
+			confirm: func() {
+				removed, err := store.Clear()
+				if err != nil {
+					log.Error("clearing the history", "error", err)
+				} else {
+					log.Info("history cleared", "messages", removed)
 				}
-				log.Info("restart scheduled")
-			}()
+				confirm = false
+				nudge()
+			},
+			reconnect: reconnect,
+			restart: func() {
+				// The order leaves in a separate unit because this process is about
+				// to be stopped by the very restart it is asking for.
+				go func() {
+					if err := service.Restart(context.Background(), service.RunnerFunc); err != nil {
+						log.Error("restarting the service", "error", err)
+						return
+					}
+					log.Info("restart scheduled")
+				}()
+			},
+			open: func(e history.Entry) {
+				// Reading a message from the menu marks it up to there: the ones
+				// before it came first, so they were seen too.
+				if n, err := store.MarkReadUpTo(e.Topic, e.Time); err != nil {
+					log.Warn("marking the messages as read", "error", err)
+				} else {
+					log.Info("marked as read from the menu", "messages", n, "up to", e.ID)
+				}
+				if e.Click != "" {
+					openLink(log, e.Click)
+				}
+				nudge()
+			},
+			quit: icon.Quit,
 		}
 
-		icon.SetItems(menu(tr, state, clear, confirmClear, cancel, reconnect, restart, asService, gate, icon.Quit))
+		icon.SetItems(menu(tr, state, actions))
 		icon.SetTitle(state.status(tr))
 	}
 }
 
-// status is the one line the tooltip shows.
-func (s trayState) status(tr *i18n.Translator) string {
-	switch {
-	case s.confirm:
-		return fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread)
-	case s.paused:
-		return fmt.Sprintf(tr.T("Paused until %s"), s.until.Local().Format("15:04"))
-	case s.unread > 0:
-		return fmt.Sprintf(tr.T("%d unread messages"), s.unread)
-	default:
-		return tr.T("No unread messages")
+// openLink hands a link to the desktop. Without xdg-open the message is still
+// marked as read: the click did what it could.
+func openLink(log *slog.Logger, link string) {
+	path, err := exec.LookPath("xdg-open")
+	if err != nil {
+		log.Info("no xdg-open in PATH: the link will not be opened", "link", link)
+		return
 	}
+	cmd := exec.Command(path, link)
+	if err := cmd.Start(); err != nil {
+		log.Warn("opening the link", "link", link, "error", err)
+		return
+	}
+	go func() { _ = cmd.Wait() }()
 }

@@ -387,6 +387,42 @@ func (s *Store) Purge(topic string) (int, error) {
 	return removed, nil
 }
 
+// Recent is the newest n messages, for the short list a tray menu can show.
+//
+// It reads the directory for the same reason CountUnread does: a store that has
+// loaded nothing still has files, and a menu built from memory would be empty
+// until something else asked for the history.
+func (s *Store) Recent(n int) []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil
+	}
+	var out []Entry
+	for _, name := range names {
+		if !strings.HasSuffix(name.Name(), fileSuffix) {
+			continue
+		}
+		tf, err := s.load(strings.TrimSuffix(name.Name(), fileSuffix))
+		if err != nil {
+			continue
+		}
+		out = append(out, tf.entries...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Time.Equal(out[j].Time) {
+			return out[i].Time.After(out[j].Time)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if n >= 0 && len(out) > n {
+		out = out[:n]
+	}
+	return out
+}
+
 // Clear removes every stored message and says how many there were.
 //
 // It walks the directory, for the same reason CountUnread does: a store that has

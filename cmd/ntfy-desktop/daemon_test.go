@@ -534,6 +534,8 @@ func TestSuperviseForgetsTheCursor(t *testing.T) {
 type fakeCount struct {
 	n       int
 	cleared int
+	recent  []history.Entry
+	marked  []string
 }
 
 func (f *fakeCount) CountUnread() int { return f.n }
@@ -542,6 +544,13 @@ func (f *fakeCount) Clear() (int, error) {
 	removed := f.n
 	f.n, f.cleared = 0, removed
 	return removed, nil
+}
+
+func (f *fakeCount) Recent(n int) []history.Entry { return f.recent }
+
+func (f *fakeCount) MarkReadUpTo(topic string, when time.Time) (int, error) {
+	f.marked = append(f.marked, topic)
+	return 1, nil
 }
 
 // TestRefreshUnreadWritesTheCountOnTheIcon checks the two things the person

@@ -836,3 +836,33 @@ func TestClearRemovesEveryTopicFromDisk(t *testing.T) {
 		t.Errorf("List() after Clear() = %d entries; want none", len(got))
 	}
 }
+
+// TestRecentIsNewestFirstFromDisk covers what the menu shows: a fresh store, the
+// newest entries and nothing else.
+func TestRecentIsNewestFirstFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	base := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	for i, id := range []string{"m1", "m2", "m3"} {
+		m := ntfy.Message{ID: id, Event: ntfy.EventMessage, Topic: "ops", Message: "x",
+			Time: base.Add(time.Duration(i) * time.Minute).Unix()}
+		if err := first.Add(m); err != nil {
+			t.Fatalf("Add(%q) = %v", id, err)
+		}
+	}
+
+	fresh, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("reopening = %v", err)
+	}
+	got := fresh.Recent(2)
+	if len(got) != 2 {
+		t.Fatalf("Recent(2) = %d entries; want 2", len(got))
+	}
+	if got[0].ID != "m3" || got[1].ID != "m2" {
+		t.Errorf("Recent(2) = %s, %s; want m3, m2", got[0].ID, got[1].ID)
+	}
+}
