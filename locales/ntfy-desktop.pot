@@ -735,3 +735,18 @@ msgstr ""
 
 msgid "%d unread messages"
 msgstr ""
+
+msgid "Paused until %s"
+msgstr ""
+
+msgid "Resume notifications"
+msgstr ""
+
+msgid "Pause for 30 minutes"
+msgstr ""
+
+msgid "Pause for 1 hour"
+msgstr ""
+
+msgid "Pause for 2 hours"
+msgstr ""

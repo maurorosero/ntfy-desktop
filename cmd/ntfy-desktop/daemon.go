@@ -21,6 +21,7 @@ import (
 	"github.com/maurorosero/ntfy-desktop/internal/i18n"
 	"github.com/maurorosero/ntfy-desktop/internal/notify"
 	"github.com/maurorosero/ntfy-desktop/internal/ntfy"
+	"github.com/maurorosero/ntfy-desktop/internal/pause"
 	"github.com/maurorosero/ntfy-desktop/internal/platform"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
 	"github.com/maurorosero/ntfy-desktop/internal/state"
@@ -60,6 +61,9 @@ type ports struct {
 	hist   recorder
 	cur    cursor
 	stale  func(context.Context)
+	// muted is the pause: a silenced client still stores the message and still
+	// moves the cursor, it just does not interrupt.
+	muted func() bool
 }
 
 // runDaemon is the command the service unit starts: it reads the configuration,
@@ -136,6 +140,8 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 
 	// The icon is the only way to reach the client without a terminal, so it is
 	// started with the subscription and taken out when it ends.
+	gate := pause.New()
+
 	trayIcon, stopTray := startTray(runCtx, log, tr, cancel)
 	defer stopTray()
 
@@ -143,7 +149,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// seconds instead of on every message: a burst of fifty would otherwise be
 	// fifty menu rewrites, and nobody reads faster than that.
 	if trayIcon != nil && store != nil {
-		go refreshUnread(runCtx, log, tr, store, trayIcon, 2*time.Second)
+		go refreshTray(runCtx, tr, store, gate, trayIcon, 2*time.Second)
 	}
 	var wg sync.WaitGroup
 
@@ -225,7 +231,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		}
 	}
 
-	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale})
+	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted})
 }
 
 // openHistory opens the store under the user's cache directory. A store that
@@ -425,7 +431,9 @@ func deliver(ctx context.Context, log *slog.Logger, m ntfy.Message, p ports) {
 		return
 	}
 
-	if p.show != nil {
+	if p.muted != nil && p.muted() {
+		log.Debug("notification silenced by the pause", "message", m.ID)
+	} else if p.show != nil {
 		// A cancelled context is the program stopping, not a failure worth a line.
 		if err := p.show(ctx, m); err != nil && ctx.Err() == nil {
 			log.Warn("showing the notification", "message", m.ID, "error", err)
@@ -477,15 +485,16 @@ func logResults(log *slog.Logger, results <-chan queue.Result, hist recorder) {
 	}
 }
 
-// refreshUnread keeps the icon saying how many messages are waiting.
+// refreshTray keeps the icon saying how many messages are waiting and whether
+// notifications are silenced.
 //
-// The number comes from the history, not from the cursor: the cursor is how far
-// the subscription got, and a message can be delivered and still unread.
-func refreshUnread(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, icon *tray.Icon, every time.Duration) {
+// The menu is rebuilt instead of patched: it is a handful of entries, and a
+// rebuilt menu cannot disagree with the state it was built from.
+func refreshTray(ctx context.Context, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
-	last := -1
+	last := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -494,20 +503,47 @@ func refreshUnread(ctx context.Context, log *slog.Logger, tr *i18n.Translator, s
 		}
 
 		unread := store.CountUnread()
-		if unread == last {
+		until, paused := gate.Paused()
+		key := fmt.Sprintf("%d|%v|%s", unread, paused, until.Format(time.RFC3339))
+		if key == last {
 			continue
 		}
-		last = unread
+		last = key
 
-		label := tr.T("No unread messages")
+		status := tr.T("No unread messages")
 		if unread > 0 {
-			label = fmt.Sprintf(tr.T("%d unread messages"), unread)
+			status = fmt.Sprintf(tr.T("%d unread messages"), unread)
 		}
-		icon.SetItems([]tray.Item{
-			{ID: 1, Label: label, Enabled: false},
+		if paused {
+			status = fmt.Sprintf(tr.T("Paused until %s"), until.Local().Format("15:04"))
+		}
+
+		items := []tray.Item{
+			{ID: 1, Label: status, Enabled: false},
 			{ID: 2, Separator: true},
-			{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: icon.Quit},
-		})
-		icon.SetTitle(label)
+		}
+		if paused {
+			items = append(items, tray.Item{ID: 13, Label: tr.T("Resume notifications"), Enabled: true, OnClick: gate.Resume})
+		} else {
+			for _, p := range []struct {
+				id    int32
+				label string
+				d     time.Duration
+			}{
+				{10, tr.T("Pause for 30 minutes"), 30 * time.Minute},
+				{11, tr.T("Pause for 1 hour"), time.Hour},
+				{12, tr.T("Pause for 2 hours"), 2 * time.Hour},
+			} {
+				d := p.d
+				items = append(items, tray.Item{ID: p.id, Label: p.label, Enabled: true, OnClick: func() { gate.Pause(d) }})
+			}
+		}
+		items = append(items,
+			tray.Item{ID: 20, Separator: true},
+			tray.Item{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: icon.Quit},
+		)
+
+		icon.SetItems(items)
+		icon.SetTitle(status)
 	}
 }

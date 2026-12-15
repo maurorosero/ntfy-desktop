@@ -735,3 +735,18 @@ msgstr "Sin mensajes sin leer"
 
 msgid "%d unread messages"
 msgstr "%d mensajes sin leer"
+
+msgid "Paused until %s"
+msgstr "En pausa hasta %s"
+
+msgid "Resume notifications"
+msgstr "Reanudar notificaciones"
+
+msgid "Pause for 30 minutes"
+msgstr "Pausar 30 minutos"
+
+msgid "Pause for 1 hour"
+msgstr "Pausar 1 hora"
+
+msgid "Pause for 2 hours"
+msgstr "Pausar 2 horas"

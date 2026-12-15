@@ -18,6 +18,7 @@ import (
 	"github.com/maurorosero/ntfy-desktop/internal/history"
 	"github.com/maurorosero/ntfy-desktop/internal/i18n"
 	"github.com/maurorosero/ntfy-desktop/internal/ntfy"
+	"github.com/maurorosero/ntfy-desktop/internal/pause"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
 )
 
@@ -537,7 +538,6 @@ func (f *fakeCount) CountUnread() int { return f.n }
 // TestRefreshUnreadWritesTheCountOnTheIcon checks the two things the person
 // sees: the menu entry and the tooltip.
 func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
-	log, _ := newTestLogger()
 	tr := i18n.New("en")
 	count := &fakeCount{n: 3}
 
@@ -561,7 +561,7 @@ func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		refreshUnread(ctx, log, tr, count, icon, 10*time.Millisecond)
+		refreshTray(ctx, tr, count, pause.New(), icon, 10*time.Millisecond)
 		close(done)
 	}()
 
@@ -596,4 +596,43 @@ type layoutForTest struct {
 	ID       int32
 	Props    map[string]dbus.Variant
 	Children []dbus.Variant
+}
+
+// TestADeliveryWhilePausedIsStoredButNotShown is the whole point of the pause:
+// the message is not lost, it just does not interrupt.
+func TestADeliveryWhilePausedIsStoredButNotShown(t *testing.T) {
+	log, _ := newTestLogger()
+	hist := &fakeHistory{}
+	shown := 0
+	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops", Message: "hola"}
+
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { shown++; return nil },
+		hist:  hist,
+		muted: func() bool { return true },
+	})
+
+	if shown != 0 {
+		t.Errorf("the notification was shown %d times while paused; want 0", shown)
+	}
+	stored := hist.storedIDs()
+	if len(stored) != 1 || stored[0] != "m1" {
+		t.Errorf("stored = %v; want the paused message in the history", stored)
+	}
+}
+
+// TestADeliveryOutsideThePauseShows keeps the other side honest.
+func TestADeliveryOutsideThePauseShows(t *testing.T) {
+	log, _ := newTestLogger()
+	shown := 0
+	m := ntfy.Message{ID: "m2", Event: ntfy.EventMessage, Topic: "ops", Message: "hola"}
+
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { shown++; return nil },
+		muted: func() bool { return false },
+	})
+
+	if shown != 1 {
+		t.Errorf("the notification was shown %d times; want 1", shown)
+	}
 }
