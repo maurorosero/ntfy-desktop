@@ -702,3 +702,18 @@ msgstr ""
 
 msgid "restart the service so it resumes from now: systemctl --user restart ntfy-desktop"
 msgstr ""
+
+msgid "with history, marks everything up to that message as read"
+msgstr ""
+
+msgid "--mark-read only makes sense with history"
+msgstr ""
+
+msgid "--mark-read does not combine with --skip or --unread"
+msgstr ""
+
+msgid "there is no message with that id"
+msgstr ""
+
+msgid "marked %d messages as read up to %s"
+msgstr ""

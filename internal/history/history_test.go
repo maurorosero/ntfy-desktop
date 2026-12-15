@@ -698,3 +698,48 @@ func TestPurgeRefusesANonTopic(t *testing.T) {
 		t.Error("Purge(../etc) = no error; want a rejection")
 	}
 }
+
+// TestMarkReadUpTo checks what "read up to here" means: everything up to the
+// message, and nothing after it.
+func TestMarkReadUpTo(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	base := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	for i, id := range []string{"m1", "m2", "m3"} {
+		m := ntfy.Message{ID: id, Event: ntfy.EventMessage, Topic: "ops", Message: "x", Time: base.Add(time.Duration(i) * time.Minute).Unix()}
+		if err := store.Add(m); err != nil {
+			t.Fatalf("Add(%q) = %v", id, err)
+		}
+	}
+
+	entry, ok := store.Find("m2")
+	if !ok {
+		t.Fatal("Find(m2) reported nothing")
+	}
+	changed, err := store.MarkReadUpTo(entry.Topic, entry.Time)
+	if err != nil {
+		t.Fatalf("MarkReadUpTo() = %v", err)
+	}
+	if changed != 2 {
+		t.Errorf("MarkReadUpTo() changed %d; want 2", changed)
+	}
+
+	unread := store.List(Filter{Unread: true})
+	if len(unread) != 1 || unread[0].ID != "m3" {
+		t.Errorf("unread = %v; want only m3", unread)
+	}
+}
+
+// TestFindReportsAMissingID is the case the command turns into a message for
+// the person instead of a silent success.
+func TestFindReportsAMissingID(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	if _, ok := store.Find("nope"); ok {
+		t.Error("Find(nope) found something")
+	}
+}

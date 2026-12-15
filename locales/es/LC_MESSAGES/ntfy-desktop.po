@@ -702,3 +702,18 @@ msgstr "descartados %d mensajes de %d topics"
 
 msgid "restart the service so it resumes from now: systemctl --user restart ntfy-desktop"
 msgstr "reiniciá el servicio para que reanude desde ahora: systemctl --user restart ntfy-desktop"
+
+msgid "with history, marks everything up to that message as read"
+msgstr "con history, marca como leído todo hasta ese mensaje"
+
+msgid "--mark-read only makes sense with history"
+msgstr "--mark-read solo tiene sentido con history"
+
+msgid "--mark-read does not combine with --skip or --unread"
+msgstr "--mark-read no se combina con --skip ni con --unread"
+
+msgid "there is no message with that id"
+msgstr "no hay ningún mensaje con ese id"
+
+msgid "marked %d messages as read up to %s"
+msgstr "marcados %d mensajes como leídos hasta %s"

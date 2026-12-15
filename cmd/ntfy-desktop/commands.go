@@ -56,6 +56,7 @@ type options struct {
 	config   configOptions  // flags of the config command
 	unread   bool           // history lists only what has not been read
 	skip     bool           // history discards what is stored and resumes from now
+	markRead string         // history marks everything up to this id as read
 }
 
 // run parses the command line and runs the subcommand it names. It returns the
@@ -129,6 +130,7 @@ func parse(args []string, tr *i18n.Translator, stderr io.Writer) (options, error
 	historyCmd := fs.Bool("history", false, tr.T("lists the messages kept in the local history"))
 	unread := fs.Bool("unread", false, tr.T("with history, lists only the messages that have not been read"))
 	skip := fs.Bool("skip", false, tr.T("with history, discards what is stored and resumes from now"))
+	markRead := fs.String("mark-read", "", tr.T("with history, marks everything up to that message as read"))
 	level := fs.String("log-level", "", tr.T("log level: debug, info, warn or error (default: info)"))
 
 	if err := fs.Parse(args); err != nil {
@@ -189,6 +191,20 @@ func parse(args []string, tr *i18n.Translator, stderr io.Writer) (options, error
 			return options{}, errors.New(tr.T("--skip and --unread ask for opposite things"))
 		}
 		opts.skip = true
+	}
+	// --mark-read is the same shape again: it chooses `history`, needs an
+	// identifier, and does not combine with the other two.
+	if *markRead != "" {
+		if opts.explicit && opts.command != commandHistory {
+			return options{}, errors.New(tr.T("--mark-read only makes sense with history"))
+		}
+		if err := opts.choose(commandHistory, tr); err != nil {
+			return options{}, err
+		}
+		if opts.skip || opts.unread {
+			return options{}, errors.New(tr.T("--mark-read does not combine with --skip or --unread"))
+		}
+		opts.markRead = *markRead
 	}
 	return opts, nil
 }

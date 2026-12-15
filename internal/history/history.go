@@ -203,6 +203,52 @@ func (s *Store) Has(topic, id string) (bool, error) {
 	return false, nil
 }
 
+// Find looks a message up by identifier across every topic. The identifier is
+// enough to locate it: the caller that has one does not need to remember the
+// topic it came from.
+func (s *Store) Find(id string) (Entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tf := range s.topics {
+		for _, e := range tf.entries {
+			if e.ID == id {
+				return e, true
+			}
+		}
+	}
+	return Entry{}, false
+}
+
+// MarkReadUpTo marks as read every message of a topic up to and including when,
+// and returns how many changed. It is what "read up to here" means: the ones
+// before came first, so they were seen too.
+func (s *Store) MarkReadUpTo(topic string, when time.Time) (int, error) {
+	if !topicPattern.MatchString(topic) {
+		return 0, fmt.Errorf("%q is not a topic name", topic)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tf, err := s.load(topic)
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for i := range tf.entries {
+		if tf.entries[i].Read || tf.entries[i].Time.After(when) {
+			continue
+		}
+		read := tf.entries[i]
+		read.Read = true
+		if err := s.storeLocked(tf, read); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
 // MarkRead marks the message id of topic as read. Asking for one that is not
 // stored is not an error: the history is a cache and the limit may have dropped
 // it already.
