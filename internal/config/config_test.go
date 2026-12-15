@@ -475,3 +475,53 @@ func TestCheckTopic(t *testing.T) {
 		})
 	}
 }
+
+// TestSoundSettings covers the three keys: what silences, what makes a sound and
+// what is refused.
+func TestSoundSettings(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       string
+		wantErr  bool
+		priority int
+		sound    bool
+		hint     bool
+		player   bool
+	}{
+		{"no sound configured", "server = \"https://ntfy.sh\"\ntopic = \"a\"\n", false, 5, false, true, true},
+		{"sound off", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"off\"\n", false, 5, false, true, true},
+		{"default sound, high priority", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"default\"\n", false, 4, true, true, true},
+		{"default sound, normal priority is too low", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"default\"\n", false, 3, false, true, true},
+		{"a file", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"/tmp/x.oga\"\n", false, 4, true, true, true},
+		{"a lower floor", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"default\"\nsound-min-priority = \"normal\"\n", false, 3, true, true, true},
+		{"only the desktop", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"default\"\nsound-mode = \"hint\"\n", false, 4, true, true, false},
+		{"only the player", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"default\"\nsound-mode = \"player\"\n", false, 4, true, false, true},
+		{"a relative path is refused", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound = \"x.oga\"\n", true, 0, false, false, false},
+		{"an unknown mode is refused", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound-mode = \"loud\"\n", true, 0, false, false, false},
+		{"an unknown priority is refused", "server = \"https://ntfy.sh\"\ntopic = \"a\"\nsound-min-priority = \"urgent\"\n", true, 0, false, false, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := parse([]byte(c.in))
+			if c.wantErr {
+				if err == nil {
+					t.Fatal("parse() = no error; want the configuration refused")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parse() = %v; want no error", err)
+			}
+			if got := cfg.SoundEnabled(c.priority); got != c.sound {
+				t.Errorf("SoundEnabled(%d) = %v; want %v", c.priority, got, c.sound)
+			}
+			if got := cfg.WantsHint(); got != c.hint {
+				t.Errorf("WantsHint() = %v; want %v", got, c.hint)
+			}
+			if got := cfg.WantsPlayer(); got != c.player {
+				t.Errorf("WantsPlayer() = %v; want %v", got, c.player)
+			}
+		})
+	}
+}

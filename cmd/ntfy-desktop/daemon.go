@@ -26,6 +26,7 @@ import (
 	"github.com/maurorosero/ntfy-desktop/internal/platform"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
 	"github.com/maurorosero/ntfy-desktop/internal/service"
+	"github.com/maurorosero/ntfy-desktop/internal/sound"
 	"github.com/maurorosero/ntfy-desktop/internal/state"
 	"github.com/maurorosero/ntfy-desktop/internal/tray"
 )
@@ -69,6 +70,9 @@ type ports struct {
 	// muted is the pause: a silenced client still stores the message and still
 	// moves the cursor, it just does not interrupt.
 	muted func() bool
+	// alarm is the sound of one message, chosen by priority. It runs with the
+	// notification and stops with it.
+	alarm func(context.Context, ntfy.Message)
 }
 
 // runDaemon is the command the service unit starts: it reads the configuration,
@@ -134,6 +138,13 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 			return click.MarkRead(m.Topic, m.ID)
 		}))
 	}
+	if cfg.WantsHint() {
+		name := cfg.SoundPath()
+		if name == "" {
+			name = "message-new-instant"
+		}
+		opts = append(opts, notify.WithSound(name))
+	}
 	bus, err := notify.New(log, tr, opts...)
 	if err != nil {
 		log.Error("running without notifications", "error", err)
@@ -146,6 +157,10 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// The icon is the only way to reach the client without a terminal, so it is
 	// started with the subscription and taken out when it ends.
 	gate := pause.New()
+
+	// Five seconds between sounds: a burst of fifty messages must not be a burst
+	// of fifty alarms.
+	alarm := sound.New(cfg.SoundPath(), 5*time.Second)
 
 	// Reconnecting is dropping the subscription and asking again, not restarting
 	// the service: the cursor is re-read from disk, so a change made while the
@@ -278,7 +293,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 
 		client := ntfy.New(cfg, ntfy.WithSince(since))
 		msgs, failures := client.Subscribe(subCtx)
-		supervise(subCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted})
+		supervise(subCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted, alarm: ring(log, cfg, alarm)})
 		stopSub()
 		<-reconnecting
 
@@ -491,6 +506,11 @@ func deliver(ctx context.Context, log *slog.Logger, m ntfy.Message, p ports) {
 		// A cancelled context is the program stopping, not a failure worth a line.
 		if err := p.show(ctx, m); err != nil && ctx.Err() == nil {
 			log.Warn("showing the notification", "message", m.ID, "error", err)
+		}
+		// The sound follows the notification it belongs to: no notification, no
+		// sound, and a paused client is silent by the branch above.
+		if p.alarm != nil {
+			p.alarm(ctx, m)
 		}
 	}
 
@@ -760,4 +780,26 @@ func openLink(log *slog.Logger, link string) {
 		return
 	}
 	go func() { _ = cmd.Wait() }()
+}
+
+// ring is the sound of one message, or nothing.
+//
+// It answers whether to make a sound and with what, and it is built here so the
+// delivery path does not have to know about priorities or configuration.
+func ring(log *slog.Logger, cfg config.Config, alarm *sound.Player) func(context.Context, ntfy.Message) {
+	return func(ctx context.Context, m ntfy.Message) {
+		if !cfg.SoundEnabled(m.Priority) {
+			log.Debug("no sound for this priority", "message", m.ID, "priority", m.Priority)
+			return
+		}
+		played, err := alarm.Play(ctx)
+		switch {
+		case err != nil:
+			// A desktop without a player is a fact of that desktop, not a reason
+			// to drop the message.
+			log.Warn("playing the sound", "message", m.ID, "error", err)
+		case !played:
+			log.Debug("the sound was skipped", "message", m.ID)
+		}
+	}
 }

@@ -14,6 +14,31 @@ password  = "…"                          # optional, together with user
 log-level = "info"                       # optional: debug, info, warn or error
 ```
 
+### `sound` — optional
+
+Whether a message makes a sound. Three values: `off`, `default` (the desktop's
+own sound) or the absolute path of a file to play.
+
+```toml
+sound = "off"
+sound = "default"
+sound = "/home/andrea/sonidos/alarma.oga"
+```
+
+### `sound-min-priority` — optional
+
+The lowest priority that makes a sound: `low`, `normal`, `high` or `max`. Default
+`high`, so a normal message does not ring.
+
+### `sound-mode` — optional
+
+Who reproduces it: `hint` asks the desktop through the notification,
+`player` runs `pw-play`, `paplay`, `aplay` or `ffplay`, and `both` tries the hint
+and plays when the desktop ignores it. Default `both`.
+
+Two rules that hold in every mode: a paused client is silent, and the sound plays
+at most once every five seconds, so a burst of messages is not a burst of alarms.
+
 ## Keys
 
 ### `server` — required

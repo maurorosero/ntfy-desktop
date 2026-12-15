@@ -272,7 +272,7 @@ func (d *Document) blame(err error) error {
 // supportedKey reports whether key is one the configuration has.
 func supportedKey(key string) bool {
 	switch key {
-	case keyServer, keyTopic, keyUser, keyPassword, keyLogLevel:
+	case keyServer, keyTopic, keyUser, keyPassword, keyLogLevel, keySound, keySoundMin, keySoundMode:
 		return true
 	}
 	return false

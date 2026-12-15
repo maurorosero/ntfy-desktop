@@ -33,11 +33,14 @@ const (
 
 // Keys of the configuration file.
 const (
-	keyServer   = "server"
-	keyTopic    = "topic"
-	keyUser     = "user"
-	keyPassword = "password"
-	keyLogLevel = "log-level"
+	keyServer    = "server"
+	keyTopic     = "topic"
+	keyUser      = "user"
+	keyPassword  = "password"
+	keyLogLevel  = "log-level"
+	keySound     = "sound"
+	keySoundMin  = "sound-min-priority"
+	keySoundMode = "sound-mode"
 )
 
 // User-facing messages. They are gettext msgids in English; the wiring layer
@@ -98,6 +101,12 @@ type Config struct {
 	User      string
 	Password  string
 	LogLevel  string // "" when the file does not set one, so the program decides
+	// Sound is off, default or the path of a file to play.
+	Sound string
+	// SoundMinPriority is the lowest priority that makes a sound: default high.
+	SoundMinPriority string
+	// SoundMode is hint, player or both: who reproduces the sound.
+	SoundMode string
 }
 
 // Topic returns the only topic of the configuration, or "" when it names none or
@@ -239,6 +248,9 @@ func (c *Config) validate() error {
 	if hasControl(c.User) {
 		return &ValidationError{Field: keyUser, Msg: msgNoControl}
 	}
+	if err := c.checkSound(); err != nil {
+		return err
+	}
 	if hasControl(c.Password) {
 		return &ValidationError{Field: keyPassword, Msg: msgNoControl}
 	}
@@ -268,4 +280,74 @@ func hasControl(s string) bool {
 		}
 	}
 	return false
+}
+
+// Sound values, as the configuration writes them.
+const (
+	SoundOff     = "off"
+	SoundDefault = "default"
+
+	SoundModeHint   = "hint"
+	SoundModePlayer = "player"
+	SoundModeBoth   = "both"
+)
+
+// soundPriorities maps the name of a priority to the number ntfy uses, so the
+// file can say "high" instead of 4.
+var soundPriorities = map[string]int{"low": 1, "normal": 3, "high": 4, "max": 5}
+
+// checkSound validates the three sound keys and leaves the defaults in place, so
+// the rest of the program reads one shape and not three empty strings.
+func (c *Config) checkSound() error {
+	switch c.Sound {
+	case "", SoundOff, SoundDefault:
+		// Nothing to check: no sound, or the one the desktop uses.
+	default:
+		if !filepath.IsAbs(c.Sound) {
+			return &ValidationError{Field: keySound, Msg: "must be off, default or an absolute path"}
+		}
+	}
+
+	if _, ok := soundPriorities[c.SoundMinPriority]; ok || c.SoundMinPriority == "" {
+	} else {
+		return &ValidationError{Field: keySoundMin, Msg: "must be low, normal, high or max"}
+	}
+
+	switch c.SoundMode {
+	case "", SoundModeHint, SoundModePlayer, SoundModeBoth:
+	default:
+		return &ValidationError{Field: keySoundMode, Msg: "must be hint, player or both"}
+	}
+	return nil
+}
+
+// SoundEnabled reports whether a message of this priority has to make a sound.
+func (c Config) SoundEnabled(priority int) bool {
+	if c.Sound == "" || c.Sound == SoundOff {
+		return false
+	}
+	min, ok := soundPriorities[c.SoundMinPriority]
+	if !ok {
+		min = soundPriorities["high"]
+	}
+	return priority >= min
+}
+
+// SoundPath is the file to play, empty when the desktop's own sound is used.
+func (c Config) SoundPath() string {
+	if c.Sound == SoundDefault {
+		return ""
+	}
+	return c.Sound
+}
+
+// WantsHint and WantsPlayer report which mechanism the configuration asks for.
+func (c Config) WantsHint() bool {
+	// The default is both mechanisms: the hint for a desktop that respects it and
+	// the player for one that does not.
+	return c.SoundMode == "" || c.SoundMode == SoundModeHint || c.SoundMode == SoundModeBoth
+}
+
+func (c Config) WantsPlayer() bool {
+	return c.SoundMode == "" || c.SoundMode == SoundModePlayer || c.SoundMode == SoundModeBoth
 }

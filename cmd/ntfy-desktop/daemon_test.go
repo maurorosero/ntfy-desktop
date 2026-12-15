@@ -655,3 +655,30 @@ func TestADeliveryOutsideThePauseShows(t *testing.T) {
 		t.Errorf("the notification was shown %d times; want 1", shown)
 	}
 }
+
+// TestTheAlarmRunsWithTheNotification keeps the sound tied to the notification:
+// it rings when the message is shown and stays silent when the notification
+// does not happen.
+func TestTheAlarmRunsWithTheNotification(t *testing.T) {
+	log, _ := newTestLogger()
+	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops", Message: "hola"}
+
+	rang := 0
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { return nil },
+		alarm: func(context.Context, ntfy.Message) { rang++ },
+	})
+	if rang != 1 {
+		t.Errorf("the alarm ran %d times; want 1", rang)
+	}
+
+	rang = 0
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { return nil },
+		alarm: func(context.Context, ntfy.Message) { rang++ },
+		muted: func() bool { return true },
+	})
+	if rang != 0 {
+		t.Errorf("the alarm ran %d times while paused; want 0", rang)
+	}
+}
