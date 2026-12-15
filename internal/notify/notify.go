@@ -72,6 +72,13 @@ type Notifier interface {
 // adds behaviour without widening Notifier.
 type Option func(*DBus)
 
+// WithSound asks the desktop to reproduce a sound for every notification: the
+// name of a themed sound, or the path of a file. The desktop is the one that
+// plays it, so volume and "do not disturb" are respected.
+func WithSound(sound string) Option {
+	return func(d *DBus) { d.sound = sound }
+}
+
 // WithClick makes the notifier report the message whose notification the
 // person opened, so the program can mark it as read.
 //
@@ -125,6 +132,8 @@ type DBus struct {
 
 	mu      sync.Mutex
 	targets map[uint32]target
+	sound   string // themed sound or file the desktop plays
+
 }
 
 // New connects to the session bus and subscribes to the signals of the
@@ -196,6 +205,14 @@ func (d *DBus) Show(ctx context.Context, m ntfy.Message) error {
 	}
 
 	note := compose(m)
+	if d.sound != "" {
+		// The desktop reproduces it: this is the mechanism that respects the
+		// system volume, instead of the client playing over everything.
+		if note.Hints == nil {
+			note.Hints = map[string]dbus.Variant{}
+		}
+		note.Hints["sound-name"] = dbus.MakeVariant(d.sound)
+	}
 	link := linkFor(m.Click, d.open)
 	if link != "" {
 		note.Actions = append(note.Actions, dbusnotify.NewDefaultAction(d.tr.T("Open")))

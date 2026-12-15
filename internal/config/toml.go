@@ -38,7 +38,7 @@ func parse(data []byte) (*Config, error) {
 			return nil, err
 		}
 		switch key {
-		case keyServer, keyTopic, keyUser, keyPassword, keyLogLevel:
+		case keyServer, keyTopic, keyUser, keyPassword, keyLogLevel, keySound, keySoundMin, keySoundMode:
 		default:
 			return nil, &SyntaxError{Line: line, Key: key, Msg: msgUnsupported}
 		}
@@ -49,11 +49,14 @@ func parse(data []byte) (*Config, error) {
 	}
 
 	cfg := &Config{
-		ServerURL: values[keyServer],
-		Topics:    splitTopics(values[keyTopic]),
-		User:      values[keyUser],
-		Password:  values[keyPassword],
-		LogLevel:  values[keyLogLevel],
+		ServerURL:        values[keyServer],
+		Topics:           splitTopics(values[keyTopic]),
+		User:             values[keyUser],
+		Password:         values[keyPassword],
+		LogLevel:         values[keyLogLevel],
+		Sound:            values[keySound],
+		SoundMinPriority: values[keySoundMin],
+		SoundMode:        values[keySoundMode],
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, err

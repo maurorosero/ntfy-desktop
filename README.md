@@ -269,6 +269,9 @@ tools/                Go toolchain bootstrap, repo metadata and git hooks
 8. Portability: verify the GNOME adapter on a real session. — open
 9. Packaging: `.deb` and a release pipeline with signed binaries. — done
 10. Configuration: written, checked and changed from the program, in the terminal and in the desktop. — done
+11. Tray: icon, unread count, pause, clear the history, reconnect, restart. — done
+12. Reading: cursor kept apart from the history, `history --skip` and `history --mark-read`. — done
+13. Sound: an audible alarm by priority, with the desktop's sound or a file. — done
 
 ## Contributing
 

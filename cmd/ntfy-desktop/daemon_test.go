@@ -5,13 +5,20 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/godbus/dbus/v5"
+
+	"github.com/maurorosero/ntfy-desktop/internal/tray"
+
 	"github.com/maurorosero/ntfy-desktop/internal/history"
+	"github.com/maurorosero/ntfy-desktop/internal/i18n"
 	"github.com/maurorosero/ntfy-desktop/internal/ntfy"
+	"github.com/maurorosero/ntfy-desktop/internal/pause"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
 )
 
@@ -24,6 +31,37 @@ type fakeHistory struct {
 	addErr  error
 	hasErr  error
 	readErr error
+}
+
+// fakeCursor records where the daemon says it has read up to, so a test can
+// check the cursor without touching a file.
+type fakeCursor struct {
+	mu     sync.Mutex
+	topics map[string]string
+}
+
+func (f *fakeCursor) Set(topic, id string, when time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.topics == nil {
+		f.topics = map[string]string{}
+	}
+	f.topics[topic] = id
+	return nil
+}
+
+func (f *fakeCursor) Forget(topic string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.topics, topic)
+	return nil
+}
+
+func (f *fakeCursor) last(topic string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id, ok := f.topics[topic]
+	return id, ok
 }
 
 func (f *fakeHistory) Add(m ntfy.Message) error {
@@ -75,15 +113,6 @@ func (f *fakeHistory) readIDs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.read...)
-}
-
-// fakeLatest is the history as a subscription sees it: the last entry of every
-// topic.
-type fakeLatest struct{ entries map[string]history.Entry }
-
-func (f fakeLatest) Latest(topic string) (history.Entry, bool) {
-	e, ok := f.entries[topic]
-	return e, ok
 }
 
 // capture keeps the records of a logger, so a test can assert that a failure was
@@ -457,101 +486,199 @@ func TestLogResultsReportsAMarkFailure(t *testing.T) {
 	}
 }
 
-func TestStartID(t *testing.T) {
-	at := func(hour int) time.Time { return time.Date(2026, 11, 20, hour, 0, 0, 0, time.UTC) }
+// TestDeliverMovesTheReadCursor keeps the two stores apart in practice: the
+// cursor follows what was processed, so a restart does not ask the server again
+// and emptying the history cannot drag it back.
+func TestDeliverMovesTheReadCursor(t *testing.T) {
+	log, _ := newTestLogger()
+	cur := &fakeCursor{}
+	m := ntfy.Message{ID: "m9", Event: ntfy.EventMessage, Topic: "ops", Time: 1766000000}
 
-	cases := []struct {
-		name    string
-		store   resumable
-		topics  []string
-		wantID  string
-		comment string
-	}{
-		{
-			name:   "no history at all",
-			store:  nil,
-			topics: []string{"ops"},
-			wantID: "",
-		},
-		{
-			name:   "an empty history",
-			store:  fakeLatest{},
-			topics: []string{"ops"},
-			wantID: "",
-		},
-		{
-			name:   "one topic resumes after its newest message",
-			store:  fakeLatest{entries: map[string]history.Entry{"ops": {ID: "m3", Time: at(9)}}},
-			topics: []string{"ops"},
-			wantID: "m3",
-		},
-		{
-			name: "a topic the history never saw contributes nothing",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"ops": {ID: "m3", Time: at(9)},
-			}},
-			topics: []string{"ops", "other"},
-			wantID: "m3",
-		},
-		{
-			name: "two topics share the oldest of their newest ids",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"ops":    {ID: "m3", Time: at(9)},
-				"builds": {ID: "b1", Time: at(7)},
-			}},
-			topics:  []string{"ops", "builds"},
-			wantID:  "b1",
-			comment: "the older id cannot skip either topic",
-		},
-		{
-			name: "the configured order does not change the answer",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"ops":    {ID: "m3", Time: at(9)},
-				"builds": {ID: "b1", Time: at(7)},
-			}},
-			topics: []string{"builds", "ops"},
-			wantID: "b1",
-		},
-		{
-			name: "a configured topic with nothing stored is ignored",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"other": {ID: "x1", Time: at(1)},
-			}},
-			topics: []string{"ops"},
-			wantID: "",
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := startID(c.store, c.topics); got != c.wantID {
-				t.Errorf("startID(%v) = %q; want %q (%s)", c.topics, got, c.wantID, c.comment)
-			}
-		})
+	deliver(context.Background(), log, m, ports{cur: cur})
+
+	got, ok := cur.last("ops")
+	if !ok || got != "m9" {
+		t.Errorf("cursor = %q, %v; want m9", got, ok)
 	}
 }
 
-// TestStartIDUsesTheStore keeps the helper honest against the real store: what
-// was written to disk is what the subscription resumes from.
-func TestStartIDUsesTheStore(t *testing.T) {
-	store, err := history.Open(t.TempDir(), history.DefaultLimit)
+// TestDeliverWithoutACursorDoesNotPanic covers a session where the cursor file
+// could not be opened: the message is delivered and nothing else happens.
+func TestDeliverWithoutACursorDoesNotPanic(t *testing.T) {
+	log, _ := newTestLogger()
+	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops"}
+
+	deliver(context.Background(), log, m, ports{})
+}
+
+// TestSuperviseForgetsTheCursor covers the resume point the cache no longer
+// holds: the cursor is forgotten once, and the failure is not treated as a
+// server outage.
+func TestSuperviseForgetsTheCursor(t *testing.T) {
+	log, _ := newTestLogger()
+	failures := make(chan error, 1)
+	calls := 0
+	p := ports{stale: func(context.Context) { calls++ }}
+
+	failures <- fmt.Errorf("%w: ntfy answered 400 Bad Request", ntfy.ErrSinceRefused)
+	close(failures)
+
+	supervise(context.Background(), log, nil, failures, p)
+
+	if calls != 1 {
+		t.Errorf("stale() called %d times; want 1", calls)
+	}
+}
+
+// fakeCount is the history side of the tray refresh.
+type fakeCount struct {
+	n       int
+	cleared int
+	recent  []history.Entry
+	marked  []string
+}
+
+func (f *fakeCount) CountUnread() int { return f.n }
+
+func (f *fakeCount) Clear() (int, error) {
+	removed := f.n
+	f.n, f.cleared = 0, removed
+	return removed, nil
+}
+
+func (f *fakeCount) Recent(n int) []history.Entry { return f.recent }
+
+func (f *fakeCount) MarkReadUpTo(topic string, when time.Time) (int, error) {
+	f.marked = append(f.marked, topic)
+	return 1, nil
+}
+
+// TestRefreshUnreadWritesTheCountOnTheIcon checks the two things the person
+// sees: the menu entry and the tooltip.
+func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
+	log, _ := newTestLogger()
+	tr := i18n.New("en")
+	count := &fakeCount{n: 3}
+
+	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
-		t.Fatalf("history.Open() = %v; want no error", err)
+		t.Skip("no session bus")
 	}
-	if got := startID(store, []string{"ops"}); got != "" {
-		t.Errorf("startID() on an empty store = %q; want it empty", got)
+	defer conn.Close()
+
+	icon, err := tray.New(conn, "ntfy-desktop", nil)
+	if err != nil {
+		t.Fatalf("tray.New() = %v", err)
+	}
+	if err := icon.Register(); err != nil {
+		t.Skipf("no notification area: %v", err)
+	}
+	defer icon.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		refreshTray(ctx, log, tr, count, pause.New(), icon, func() {}, false, 10*time.Millisecond)
+		close(done)
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	<-done
+
+	// The menu is read back through the bus, which is what the host does.
+	var revision uint32
+	var root layoutForTest
+	call := conn.Object(icon.BusName(), "/MenuBar").Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{})
+	if call.Err != nil {
+		t.Fatalf("GetLayout() = %v", call.Err)
+	}
+	if err := call.Store(&revision, &root); err != nil {
+		t.Fatalf("reading the layout: %v", err)
+	}
+	if len(root.Children) == 0 {
+		t.Fatal("the menu is empty")
+	}
+	var first layoutForTest
+	if err := root.Children[0].Store(&first); err != nil {
+		t.Fatalf("reading the first entry: %v", err)
+	}
+	if got, want := first.Props["label"].Value(), "3 unread messages"; got != want {
+		t.Errorf("the first entry reads %q; want %q", got, want)
+	}
+}
+
+// layoutForTest mirrors the shape com.canonical.dbusmenu answers with, so the
+// test can read the menu the way the host does.
+type layoutForTest struct {
+	ID       int32
+	Props    map[string]dbus.Variant
+	Children []dbus.Variant
+}
+
+// TestADeliveryWhilePausedIsStoredButNotShown is the whole point of the pause:
+// the message is not lost, it just does not interrupt.
+func TestADeliveryWhilePausedIsStoredButNotShown(t *testing.T) {
+	log, _ := newTestLogger()
+	hist := &fakeHistory{}
+	shown := 0
+	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops", Message: "hola"}
+
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { shown++; return nil },
+		hist:  hist,
+		muted: func() bool { return true },
+	})
+
+	if shown != 0 {
+		t.Errorf("the notification was shown %d times while paused; want 0", shown)
+	}
+	stored := hist.storedIDs()
+	if len(stored) != 1 || stored[0] != "m1" {
+		t.Errorf("stored = %v; want the paused message in the history", stored)
+	}
+}
+
+// TestADeliveryOutsideThePauseShows keeps the other side honest.
+func TestADeliveryOutsideThePauseShows(t *testing.T) {
+	log, _ := newTestLogger()
+	shown := 0
+	m := ntfy.Message{ID: "m2", Event: ntfy.EventMessage, Topic: "ops", Message: "hola"}
+
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { shown++; return nil },
+		muted: func() bool { return false },
+	})
+
+	if shown != 1 {
+		t.Errorf("the notification was shown %d times; want 1", shown)
+	}
+}
+
+// TestTheAlarmRunsWithTheNotification keeps the sound tied to the notification:
+// it rings when the message is shown and stays silent when the notification
+// does not happen.
+func TestTheAlarmRunsWithTheNotification(t *testing.T) {
+	log, _ := newTestLogger()
+	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops", Message: "hola"}
+
+	rang := 0
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { return nil },
+		alarm: func(context.Context, ntfy.Message) { rang++ },
+	})
+	if rang != 1 {
+		t.Errorf("the alarm ran %d times; want 1", rang)
 	}
 
-	added := []ntfy.Message{
-		{ID: "m1", Event: ntfy.EventMessage, Topic: "ops", Time: 100, Message: "one"},
-		{ID: "m2", Event: ntfy.EventMessage, Topic: "ops", Time: 200, Message: "two"},
-	}
-	for _, m := range added {
-		if err := store.Add(m); err != nil {
-			t.Fatalf("Add(%q) = %v; want no error", m.ID, err)
-		}
-	}
-
-	if got := startID(store, []string{"ops"}); got != "m2" {
-		t.Errorf("startID() = %q; want %q", got, "m2")
+	rang = 0
+	deliver(context.Background(), log, m, ports{
+		show:  func(context.Context, ntfy.Message) error { return nil },
+		alarm: func(context.Context, ntfy.Message) { rang++ },
+		muted: func() bool { return true },
+	})
+	if rang != 0 {
+		t.Errorf("the alarm ran %d times while paused; want 0", rang)
 	}
 }

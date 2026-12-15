@@ -203,6 +203,85 @@ func (s *Store) Has(topic, id string) (bool, error) {
 	return false, nil
 }
 
+// Find looks a message up by identifier across every topic. The identifier is
+// enough to locate it: the caller that has one does not need to remember the
+// topic it came from.
+func (s *Store) Find(id string) (Entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tf := range s.topics {
+		for _, e := range tf.entries {
+			if e.ID == id {
+				return e, true
+			}
+		}
+	}
+	return Entry{}, false
+}
+
+// MarkReadUpTo marks as read every message of a topic up to and including when,
+// and returns how many changed. It is what "read up to here" means: the ones
+// before came first, so they were seen too.
+func (s *Store) MarkReadUpTo(topic string, when time.Time) (int, error) {
+	if !topicPattern.MatchString(topic) {
+		return 0, fmt.Errorf("%q is not a topic name", topic)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tf, err := s.load(topic)
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for i := range tf.entries {
+		if tf.entries[i].Read || tf.entries[i].Time.After(when) {
+			continue
+		}
+		read := tf.entries[i]
+		read.Read = true
+		if err := s.storeLocked(tf, read); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// CountUnread is how many stored messages nobody has marked as read. It is what
+// the tray shows: one number, not one per topic, because the person reads a list
+// and not a subscription.
+//
+// It reads the directory instead of the topics already in memory: a fresh store
+// has loaded nothing, and counting only what was loaded answers zero while the
+// history is full.
+func (s *Store) CountUnread() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0
+	}
+	total := 0
+	for _, name := range names {
+		if !strings.HasSuffix(name.Name(), fileSuffix) {
+			continue
+		}
+		tf, err := s.load(strings.TrimSuffix(name.Name(), fileSuffix))
+		if err != nil {
+			continue
+		}
+		for _, e := range tf.entries {
+			if !e.Read {
+				total++
+			}
+		}
+	}
+	return total
+}
+
 // MarkRead marks the message id of topic as read. Asking for one that is not
 // stored is not an error: the history is a cache and the limit may have dropped
 // it already.
@@ -271,6 +350,112 @@ func (s *Store) Latest(topic string) (Entry, bool) {
 		return Entry{}, false
 	}
 	return entries[0], true
+}
+
+// Topics lists the topics the store holds, in no particular order.
+func (s *Store) Topics() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.topics))
+	for topic := range s.topics {
+		out = append(out, topic)
+	}
+	return out
+}
+
+// Purge removes every message stored for a topic and returns how many there
+// were. The read cursor is not touched: it does not live here, and emptying the
+// messages is not the same as forgetting how far they were read.
+func (s *Store) Purge(topic string) (int, error) {
+	if !topicPattern.MatchString(topic) {
+		return 0, fmt.Errorf("%q is not a topic name", topic)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tf, err := s.load(topic)
+	if err != nil {
+		return 0, err
+	}
+	removed := len(tf.entries)
+	delete(s.topics, topic)
+
+	if err := os.Remove(filepath.Join(s.dir, topic+fileSuffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("removing %s: %w", tf.path, err)
+	}
+	return removed, nil
+}
+
+// Recent is the newest n messages, for the short list a tray menu can show.
+//
+// It reads the directory for the same reason CountUnread does: a store that has
+// loaded nothing still has files, and a menu built from memory would be empty
+// until something else asked for the history.
+func (s *Store) Recent(n int) []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil
+	}
+	var out []Entry
+	for _, name := range names {
+		if !strings.HasSuffix(name.Name(), fileSuffix) {
+			continue
+		}
+		tf, err := s.load(strings.TrimSuffix(name.Name(), fileSuffix))
+		if err != nil {
+			continue
+		}
+		out = append(out, tf.entries...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Time.Equal(out[j].Time) {
+			return out[i].Time.After(out[j].Time)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if n >= 0 && len(out) > n {
+		out = out[:n]
+	}
+	return out
+}
+
+// Clear removes every stored message and says how many there were.
+//
+// It walks the directory, for the same reason CountUnread does: a store that has
+// loaded nothing still has files on disk, and clearing only what was loaded
+// would leave yesterday's messages behind.
+//
+// The read cursor is not touched. Clearing the messages is not forgetting how
+// far they were read, and the cursor lives in its own file for exactly this.
+func (s *Store) Clear() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, fmt.Errorf("reading %s: %w", s.dir, err)
+	}
+	removed := 0
+	for _, name := range names {
+		if !strings.HasSuffix(name.Name(), fileSuffix) {
+			continue
+		}
+		topic := strings.TrimSuffix(name.Name(), fileSuffix)
+		tf, err := s.load(topic)
+		if err != nil {
+			return removed, err
+		}
+		removed += len(tf.entries)
+		delete(s.topics, topic)
+		if err := os.Remove(filepath.Join(s.dir, name.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, fmt.Errorf("removing %s: %w", name.Name(), err)
+		}
+	}
+	return removed, nil
 }
 
 // Compact rewrites the topic file with the entries the store keeps, so the

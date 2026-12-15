@@ -644,3 +644,225 @@ func TestEntryJSONShape(t *testing.T) {
 		}
 	}
 }
+
+// TestPurge checks that purging removes the messages and the file, and that the
+// store keeps working afterwards.
+func TestPurge(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v; want no error", err)
+	}
+	for _, id := range []string{"m1", "m2", "m3"} {
+		if err := store.Add(ntfy.Message{ID: id, Event: ntfy.EventMessage, Topic: "ops", Message: "x"}); err != nil {
+			t.Fatalf("Add(%q) = %v", id, err)
+		}
+	}
+	if err := store.Add(ntfy.Message{ID: "b1", Event: ntfy.EventMessage, Topic: "builds", Message: "y"}); err != nil {
+		t.Fatalf("Add() = %v", err)
+	}
+
+	removed, err := store.Purge("ops")
+	if err != nil {
+		t.Fatalf("Purge() = %v; want no error", err)
+	}
+	if removed != 3 {
+		t.Errorf("Purge() removed %d; want 3", removed)
+	}
+	if got := store.List(Filter{Topic: "ops"}); len(got) != 0 {
+		t.Errorf("List(ops) = %d entries; want none", len(got))
+	}
+	if got := store.List(Filter{Topic: "builds"}); len(got) != 1 {
+		t.Errorf("List(builds) = %d entries; want 1", len(got))
+	}
+	if _, ok := store.Latest("ops"); ok {
+		t.Error("Latest(ops) still reports a message after Purge()")
+	}
+
+	// The store has to keep working: a message arriving afterwards is stored.
+	if err := store.Add(ntfy.Message{ID: "m4", Event: ntfy.EventMessage, Topic: "ops", Message: "z"}); err != nil {
+		t.Fatalf("Add() after Purge() = %v", err)
+	}
+	if got := store.List(Filter{Topic: "ops"}); len(got) != 1 {
+		t.Errorf("List(ops) after adding = %d entries; want 1", len(got))
+	}
+}
+
+// TestPurgeRefusesANonTopic keeps a path from being taken as a topic name.
+func TestPurgeRefusesANonTopic(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	if _, err := store.Purge("../etc"); err == nil {
+		t.Error("Purge(../etc) = no error; want a rejection")
+	}
+}
+
+// TestMarkReadUpTo checks what "read up to here" means: everything up to the
+// message, and nothing after it.
+func TestMarkReadUpTo(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	base := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	for i, id := range []string{"m1", "m2", "m3"} {
+		m := ntfy.Message{ID: id, Event: ntfy.EventMessage, Topic: "ops", Message: "x", Time: base.Add(time.Duration(i) * time.Minute).Unix()}
+		if err := store.Add(m); err != nil {
+			t.Fatalf("Add(%q) = %v", id, err)
+		}
+	}
+
+	entry, ok := store.Find("m2")
+	if !ok {
+		t.Fatal("Find(m2) reported nothing")
+	}
+	changed, err := store.MarkReadUpTo(entry.Topic, entry.Time)
+	if err != nil {
+		t.Fatalf("MarkReadUpTo() = %v", err)
+	}
+	if changed != 2 {
+		t.Errorf("MarkReadUpTo() changed %d; want 2", changed)
+	}
+
+	unread := store.List(Filter{Unread: true})
+	if len(unread) != 1 || unread[0].ID != "m3" {
+		t.Errorf("unread = %v; want only m3", unread)
+	}
+}
+
+// TestFindReportsAMissingID is the case the command turns into a message for
+// the person instead of a silent success.
+func TestFindReportsAMissingID(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	if _, ok := store.Find("nope"); ok {
+		t.Error("Find(nope) found something")
+	}
+}
+
+// TestCountUnread is the number the tray shows: what arrived and nobody marked
+// as read, across every topic.
+func TestCountUnread(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	if got := store.CountUnread(); got != 0 {
+		t.Errorf("CountUnread() on an empty store = %d; want 0", got)
+	}
+	for _, m := range []ntfy.Message{
+		{ID: "a1", Event: ntfy.EventMessage, Topic: "ops", Message: "x"},
+		{ID: "a2", Event: ntfy.EventMessage, Topic: "ops", Message: "y"},
+		{ID: "b1", Event: ntfy.EventMessage, Topic: "builds", Message: "z"},
+	} {
+		if err := store.Add(m); err != nil {
+			t.Fatalf("Add(%q) = %v", m.ID, err)
+		}
+	}
+	if got := store.CountUnread(); got != 3 {
+		t.Errorf("CountUnread() = %d; want 3", got)
+	}
+	if err := store.MarkRead("ops", "a1"); err != nil {
+		t.Fatalf("MarkRead() = %v", err)
+	}
+	if got := store.CountUnread(); got != 2 {
+		t.Errorf("CountUnread() after marking one = %d; want 2", got)
+	}
+}
+
+// TestCountUnreadReadsFromDisk is the case the tray hits: a store opened on a
+// directory with messages it has never looked at.
+func TestCountUnreadReadsFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	for _, m := range []ntfy.Message{
+		{ID: "a1", Event: ntfy.EventMessage, Topic: "ops", Message: "x"},
+		{ID: "a2", Event: ntfy.EventMessage, Topic: "ops", Message: "y"},
+	} {
+		if err := first.Add(m); err != nil {
+			t.Fatalf("Add() = %v", err)
+		}
+	}
+
+	second, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("reopening = %v", err)
+	}
+	if got := second.CountUnread(); got != 2 {
+		t.Errorf("CountUnread() on a fresh store = %d; want 2", got)
+	}
+}
+
+// TestClearRemovesEveryTopicFromDisk covers the tray action: a store that has
+// loaded nothing must still clear what is on disk.
+func TestClearRemovesEveryTopicFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	for _, m := range []ntfy.Message{
+		{ID: "a1", Event: ntfy.EventMessage, Topic: "ops", Message: "x"},
+		{ID: "a2", Event: ntfy.EventMessage, Topic: "ops", Message: "y"},
+		{ID: "b1", Event: ntfy.EventMessage, Topic: "builds", Message: "z"},
+	} {
+		if err := first.Add(m); err != nil {
+			t.Fatalf("Add() = %v", err)
+		}
+	}
+
+	second, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("reopening = %v", err)
+	}
+	removed, err := second.Clear()
+	if err != nil {
+		t.Fatalf("Clear() = %v; want no error", err)
+	}
+	if removed != 3 {
+		t.Errorf("Clear() removed %d; want 3", removed)
+	}
+	if got := second.CountUnread(); got != 0 {
+		t.Errorf("CountUnread() after Clear() = %d; want 0", got)
+	}
+	if got := second.List(Filter{}); len(got) != 0 {
+		t.Errorf("List() after Clear() = %d entries; want none", len(got))
+	}
+}
+
+// TestRecentIsNewestFirstFromDisk covers what the menu shows: a fresh store, the
+// newest entries and nothing else.
+func TestRecentIsNewestFirstFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	base := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	for i, id := range []string{"m1", "m2", "m3"} {
+		m := ntfy.Message{ID: id, Event: ntfy.EventMessage, Topic: "ops", Message: "x",
+			Time: base.Add(time.Duration(i) * time.Minute).Unix()}
+		if err := first.Add(m); err != nil {
+			t.Fatalf("Add(%q) = %v", id, err)
+		}
+	}
+
+	fresh, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("reopening = %v", err)
+	}
+	got := fresh.Recent(2)
+	if len(got) != 2 {
+		t.Fatalf("Recent(2) = %d entries; want 2", len(got))
+	}
+	if got[0].ID != "m3" || got[1].ID != "m2" {
+		t.Errorf("Recent(2) = %s, %s; want m3, m2", got[0].ID, got[1].ID)
+	}
+}

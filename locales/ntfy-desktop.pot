@@ -678,3 +678,96 @@ msgstr "Summary"
 #: cmd/ntfy-desktop/wizard.go
 msgid "it is written with 0600 permissions; the previous version, if any, is kept as a .bak next to it"
 msgstr "it is written with 0600 permissions; the previous version, if any, is kept as a .bak next to it"
+
+msgid "Resuming from now"
+msgstr ""
+
+msgid "The messages this client was resuming from are no longer on the server. What arrives from now on will be shown."
+msgstr ""
+
+msgid "with history, discards what is stored and resumes from now"
+msgstr ""
+
+msgid "--skip only makes sense with history"
+msgstr ""
+
+msgid "--skip and --unread ask for opposite things"
+msgstr ""
+
+msgid "there is nothing stored to discard"
+msgstr ""
+
+msgid "discarded %d messages from %d topics"
+msgstr ""
+
+msgid "restart the service so it resumes from now: systemctl --user restart ntfy-desktop"
+msgstr ""
+
+msgid "with history, marks everything up to that message as read"
+msgstr ""
+
+msgid "--mark-read only makes sense with history"
+msgstr ""
+
+msgid "--mark-read does not combine with --skip or --unread"
+msgstr ""
+
+msgid "there is no message with that id"
+msgstr ""
+
+msgid "marked %d messages as read up to %s"
+msgstr ""
+
+msgid "Watching for messages"
+msgstr ""
+
+msgid "Quit"
+msgstr ""
+
+msgid "tray icon registered"
+msgstr ""
+
+msgid "running without a tray icon"
+msgstr ""
+
+msgid "No unread messages"
+msgstr ""
+
+msgid "%d unread messages"
+msgstr ""
+
+msgid "Paused until %s"
+msgstr ""
+
+msgid "Resume notifications"
+msgstr ""
+
+msgid "Pause for 30 minutes"
+msgstr ""
+
+msgid "Pause for 1 hour"
+msgstr ""
+
+msgid "Pause for 2 hours"
+msgstr ""
+
+msgid "Clear the history"
+msgstr ""
+
+msgid "Delete %d stored messages?"
+msgstr ""
+
+msgid "Yes, delete them"
+msgstr ""
+
+msgid "Reconnect"
+msgstr ""
+
+msgid "reconnecting the subscription"
+msgstr ""
+
+msgid "Restart the service"
+msgstr ""
+
+msgid "restart scheduled"
+msgstr ""
