@@ -38,6 +38,7 @@ type recorder interface {
 // which is the whole point of keeping the two apart.
 type cursor interface {
 	Set(topic, id string, when time.Time) error
+	Forget(topic string) error
 }
 
 // ports are what the supervisor reaches: the notification of the desktop, the
@@ -48,6 +49,7 @@ type ports struct {
 	submit func(ntfy.Message) error
 	hist   recorder
 	cur    cursor
+	stale  func(context.Context)
 }
 
 // runDaemon is the command the service unit starts: it reads the configuration,
@@ -174,7 +176,34 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		show = notifier.Show
 	}
 
-	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors})
+	// The cursor can point at a message the server no longer caches (48 h here).
+	// When that happens the client is told, forgets the cursor so the next start
+	// does not ask again, and says it once instead of once per retry.
+	stale := func(ctx context.Context) {
+		if cursors == nil {
+			return
+		}
+		for _, topic := range cfg.Topics {
+			if err := cursors.Forget(topic); err != nil {
+				log.Warn("forgetting the read cursor", "topic", topic, "error", err)
+			}
+		}
+		log.Warn("the server cache no longer holds the resume point; starting from now")
+		if notifier == nil || len(cfg.Topics) == 0 {
+			return
+		}
+		note := ntfy.Message{
+			Event:   ntfy.EventMessage,
+			Topic:   cfg.Topics[0],
+			Title:   tr.T("Resuming from now"),
+			Message: tr.T("The messages this client was resuming from are no longer on the server. What arrives from now on will be shown."),
+		}
+		if err := notifier.Show(ctx, note); err != nil {
+			log.Warn("showing the notice about the resume point", "error", err)
+		}
+	}
+
+	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale})
 }
 
 // openHistory opens the store under the user's cache directory. A store that
@@ -270,6 +299,11 @@ func supervise(
 			}
 			// The client retries on its own: this is a note, not a reason to stop.
 			log.Warn("the subscription failed, retrying", "error", err)
+			// A resume point the cache no longer holds is answered here, once:
+			// forget it so the next start does not ask again, and say so.
+			if errors.Is(err, ntfy.ErrSinceRefused) && p.stale != nil {
+				p.stale(ctx)
+			}
 		case m, ok := <-msgs:
 			if !ok {
 				msgs = nil

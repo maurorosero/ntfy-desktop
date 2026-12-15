@@ -593,3 +593,35 @@ func closedWithin[T any](t *testing.T, ch <-chan T, timeout time.Duration) bool 
 		}
 	}
 }
+
+// TestSubscribeReportsARefusedSince tells the caller which failure this is: a
+// cache that no longer holds the resume point is answered by forgetting the
+// cursor, while a server that is down is not.
+func TestSubscribeReportsARefusedSince(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("since") != "" {
+			http.Error(w, "message not found", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := newClient(config.Config{ServerURL: srv.URL, Topics: []string{"alerts"}}, 5*time.Millisecond, WithSince("gone"))
+	_, errs := client.Subscribe(ctx)
+
+	select {
+	case err, ok := <-errs:
+		if !ok {
+			t.Fatal("the failures channel closed without a word")
+		}
+		if !errors.Is(err, ErrSinceRefused) {
+			t.Errorf("error = %v; want it to wrap ErrSinceRefused", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("no failure was reported")
+	}
+}

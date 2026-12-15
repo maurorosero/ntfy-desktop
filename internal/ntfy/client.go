@@ -121,11 +121,14 @@ func (c *Client) run(ctx context.Context, msgs chan<- Message, errs chan<- error
 			if ctx.Err() != nil {
 				return
 			}
-			if !emit(ctx, errs, err) {
-				return
-			}
+			// A since the cache no longer holds is not a server failure: the
+			// caller has to know it to forget the cursor and stop asking.
 			if fromHistory && refusedSince(err) {
 				since, fromHistory = "", false
+				err = fmt.Errorf("%w: %w", ErrSinceRefused, err)
+			}
+			if !emit(ctx, errs, err) {
+				return
 			}
 		}
 		fromHistory = false
@@ -238,6 +241,12 @@ type StatusError struct {
 // refusedSince reports whether the answer is the server rejecting the resume
 // point rather than being unreachable: a cache that no longer holds the id
 // answers a bad request or a not found.
+// ErrSinceRefused reports that the server refused the resume point: the cache
+// no longer holds the message the client wanted to continue from. It is not a
+// failure of the server but a fact about the cache, and the caller answers it by
+// starting from now and forgetting the cursor it kept.
+var ErrSinceRefused = errors.New("the server refused the resume point")
+
 func refusedSince(err error) bool {
 	var status *StatusError
 	if !errors.As(err, &status) {

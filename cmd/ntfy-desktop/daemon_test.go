@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -40,6 +41,13 @@ func (f *fakeCursor) Set(topic, id string, when time.Time) error {
 		f.topics = map[string]string{}
 	}
 	f.topics[topic] = id
+	return nil
+}
+
+func (f *fakeCursor) Forget(topic string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.topics, topic)
 	return nil
 }
 
@@ -495,4 +503,23 @@ func TestDeliverWithoutACursorDoesNotPanic(t *testing.T) {
 	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops"}
 
 	deliver(context.Background(), log, m, ports{})
+}
+
+// TestSuperviseForgetsTheCursor covers the resume point the cache no longer
+// holds: the cursor is forgotten once, and the failure is not treated as a
+// server outage.
+func TestSuperviseForgetsTheCursor(t *testing.T) {
+	log, _ := newTestLogger()
+	failures := make(chan error, 1)
+	calls := 0
+	p := ports{stale: func(context.Context) { calls++ }}
+
+	failures <- fmt.Errorf("%w: ntfy answered 400 Bad Request", ntfy.ErrSinceRefused)
+	close(failures)
+
+	supervise(context.Background(), log, nil, failures, p)
+
+	if calls != 1 {
+		t.Errorf("stale() called %d times; want 1", calls)
+	}
 }

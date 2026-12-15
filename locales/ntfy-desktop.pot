@@ -678,3 +678,9 @@ msgstr "Summary"
 #: cmd/ntfy-desktop/wizard.go
 msgid "it is written with 0600 permissions; the previous version, if any, is kept as a .bak next to it"
 msgstr "it is written with 0600 permissions; the previous version, if any, is kept as a .bak next to it"
+
+msgid "Resuming from now"
+msgstr ""
+
+msgid "The messages this client was resuming from are no longer on the server. What arrives from now on will be shown."
+msgstr ""
