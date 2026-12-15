@@ -24,6 +24,7 @@ import (
 	"github.com/maurorosero/ntfy-desktop/internal/pause"
 	"github.com/maurorosero/ntfy-desktop/internal/platform"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
+	"github.com/maurorosero/ntfy-desktop/internal/service"
 	"github.com/maurorosero/ntfy-desktop/internal/state"
 	"github.com/maurorosero/ntfy-desktop/internal/tray"
 )
@@ -146,6 +147,13 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// Reconnecting is dropping the subscription and asking again, not restarting
 	// the service: the cursor is re-read from disk, so a change made while the
 	// client was running takes effect on the spot.
+	// A client started from a terminal has no service to restart, so the menu
+	// offers the entry only when systemd is actually running it.
+	serviceActive := service.Active(runCtx, service.RunnerFunc)
+	if serviceActive {
+		log.Info("running as a user service", "unit", service.Unit)
+	}
+
 	reconnect := make(chan struct{}, 1)
 	requestReconnect := func() {
 		select {
@@ -161,7 +169,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// seconds instead of on every message: a burst of fifty would otherwise be
 	// fifty menu rewrites, and nobody reads faster than that.
 	if trayIcon != nil && store != nil {
-		go refreshTray(runCtx, log, tr, store, gate, trayIcon, requestReconnect, 2*time.Second)
+		go refreshTray(runCtx, log, tr, store, gate, trayIcon, requestReconnect, serviceActive, 2*time.Second)
 	}
 	var wg sync.WaitGroup
 
@@ -546,7 +554,7 @@ func (s trayState) key() string {
 // menu builds the entries. The confirmation lives in the menu itself instead of
 // a dialog: a click that deletes a history deserves a second, explicit one, and
 // a menu confirmation works on a desktop with no kdialog installed.
-func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), cancel func(), reconnect func(), gate *pause.Gate, quit func()) []tray.Item {
+func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), cancel func(), reconnect func(), restart func(), asService bool, gate *pause.Gate, quit func()) []tray.Item {
 	if s.confirm {
 		return []tray.Item{
 			{ID: 1, Label: fmt.Sprintf(tr.T("Delete %d stored messages?"), s.unread), Enabled: false},
@@ -587,6 +595,9 @@ func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), c
 	if s.unread > 0 {
 		items = append(items, tray.Item{ID: 20, Label: tr.T("Clear the history"), Enabled: true, OnClick: clear})
 	}
+	if asService {
+		items = append(items, tray.Item{ID: 50, Label: tr.T("Restart the service"), Enabled: true, OnClick: restart})
+	}
 	items = append(items,
 		tray.Item{ID: 40, Label: tr.T("Reconnect"), Enabled: true, OnClick: reconnect},
 		tray.Item{ID: 21, Separator: true},
@@ -597,7 +608,7 @@ func menu(tr *i18n.Translator, s trayState, clear func(), confirmClear func(), c
 
 // refreshTray keeps the icon saying how many messages are waiting and whether
 // notifications are silenced, and rebuilds the menu when any of that changes.
-func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, reconnect func(), every time.Duration) {
+func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, gate *pause.Gate, icon *tray.Icon, reconnect func(), asService bool, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
@@ -641,7 +652,19 @@ func refreshTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, sto
 		}
 		cancel := func() { confirm = false; nudge() }
 
-		icon.SetItems(menu(tr, state, clear, confirmClear, cancel, reconnect, gate, icon.Quit))
+		restart := func() {
+			// The order leaves in a separate unit because this process is about to
+			// be stopped by the very restart it is asking for.
+			go func() {
+				if err := service.Restart(context.Background(), service.RunnerFunc); err != nil {
+					log.Error("restarting the service", "error", err)
+					return
+				}
+				log.Info("restart scheduled")
+			}()
+		}
+
+		icon.SetItems(menu(tr, state, clear, confirmClear, cancel, reconnect, restart, asService, gate, icon.Quit))
 		icon.SetTitle(state.status(tr))
 	}
 }

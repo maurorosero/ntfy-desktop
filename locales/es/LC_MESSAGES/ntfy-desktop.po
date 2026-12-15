@@ -765,3 +765,9 @@ msgstr "Reconectar"
 
 msgid "reconnecting the subscription"
 msgstr "reconectando la suscripción"
+
+msgid "Restart the service"
+msgstr "Reiniciar el servicio"
+
+msgid "restart scheduled"
+msgstr "reinicio programado"
