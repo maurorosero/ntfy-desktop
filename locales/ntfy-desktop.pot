@@ -729,3 +729,9 @@ msgstr ""
 
 msgid "running without a tray icon"
 msgstr ""
+
+msgid "No unread messages"
+msgstr ""
+
+msgid "%d unread messages"
+msgstr ""

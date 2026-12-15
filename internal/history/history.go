@@ -249,6 +249,39 @@ func (s *Store) MarkReadUpTo(topic string, when time.Time) (int, error) {
 	return changed, nil
 }
 
+// CountUnread is how many stored messages nobody has marked as read. It is what
+// the tray shows: one number, not one per topic, because the person reads a list
+// and not a subscription.
+//
+// It reads the directory instead of the topics already in memory: a fresh store
+// has loaded nothing, and counting only what was loaded answers zero while the
+// history is full.
+func (s *Store) CountUnread() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0
+	}
+	total := 0
+	for _, name := range names {
+		if !strings.HasSuffix(name.Name(), fileSuffix) {
+			continue
+		}
+		tf, err := s.load(strings.TrimSuffix(name.Name(), fileSuffix))
+		if err != nil {
+			continue
+		}
+		for _, e := range tf.entries {
+			if !e.Read {
+				total++
+			}
+		}
+	}
+	return total
+}
+
 // MarkRead marks the message id of topic as read. Asking for one that is not
 // stored is not an error: the history is a cache and the limit may have dropped
 // it already.

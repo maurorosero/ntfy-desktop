@@ -172,3 +172,20 @@ func (m menu) AboutToShow(id int32) (bool, *dbus.Error) { return false, nil }
 func (m menu) AboutToShowGroup(ids []int32) ([]int32, []int32, *dbus.Error) {
 	return nil, nil, nil
 }
+
+// SetItems replaces the menu and tells the host to draw it again.
+//
+// Without the signal the host keeps the copy it read when it opened the menu,
+// which is how a counter ends up showing yesterday's number.
+func (t *Icon) SetItems(items []Item) {
+	t.mu.Lock()
+	t.items = append([]Item(nil), items...)
+	t.revision++
+	revision := t.revision
+	t.mu.Unlock()
+
+	if t.conn == nil {
+		return
+	}
+	_ = t.conn.Emit(menuPath, menuInterface+".LayoutUpdated", revision, int32(0))
+}

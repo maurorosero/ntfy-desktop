@@ -238,3 +238,38 @@ func TestAGreyedOutEntryDoesNothing(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+// TestSetItemsRewritesTheMenu is what makes the count visible: the host keeps the
+// menu it read, so the new entries have to be published.
+func TestSetItemsRewritesTheMenu(t *testing.T) {
+	conn := sessionBus(t)
+	installWatcher(t, conn)
+
+	icon, err := New(conn, "ntfy-desktop", []Item{{ID: 1, Label: "No unread messages", Enabled: false}})
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+	if err := icon.Register(); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+	defer icon.Close()
+
+	icon.SetItems([]Item{{ID: 1, Label: "3 unread messages", Enabled: false}})
+
+	var revision uint32
+	var root layout
+	call := conn.Object(icon.BusName(), menuPath).Call(menuInterface+".GetLayout", 0, int32(0), int32(-1), []string{})
+	if call.Err != nil {
+		t.Fatalf("GetLayout() = %v", call.Err)
+	}
+	if err := call.Store(&revision, &root); err != nil {
+		t.Fatalf("reading the layout: %v", err)
+	}
+	var first layout
+	if err := root.Children[0].Store(&first); err != nil {
+		t.Fatalf("reading the first entry: %v", err)
+	}
+	if got, want := first.Props["label"].Value(), "3 unread messages"; got != want {
+		t.Errorf("the entry reads %q; want %q", got, want)
+	}
+}

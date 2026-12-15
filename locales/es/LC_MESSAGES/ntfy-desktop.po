@@ -729,3 +729,9 @@ msgstr "ícono de bandeja registrado"
 
 msgid "running without a tray icon"
 msgstr "corriendo sin ícono de bandeja"
+
+msgid "No unread messages"
+msgstr "Sin mensajes sin leer"
+
+msgid "%d unread messages"
+msgstr "%d mensajes sin leer"

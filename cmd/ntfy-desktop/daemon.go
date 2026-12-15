@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -34,6 +35,12 @@ type recorder interface {
 	Add(m ntfy.Message) error
 	Has(topic, id string) (bool, error)
 	MarkRead(topic, id string) error
+}
+
+// counter is the part of the history the tray reads: how many messages are
+// waiting. It is an interface so the refresh can be tested without a file.
+type counter interface {
+	CountUnread() int
 }
 
 // cursor is the part of the read state that tells a subscription where to
@@ -129,8 +136,15 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 
 	// The icon is the only way to reach the client without a terminal, so it is
 	// started with the subscription and taken out when it ends.
-	stopTray := startTray(runCtx, log, tr, cancel)
+	trayIcon, stopTray := startTray(runCtx, log, tr, cancel)
 	defer stopTray()
+
+	// The count is read from the history and written on the icon every couple of
+	// seconds instead of on every message: a burst of fifty would otherwise be
+	// fifty menu rewrites, and nobody reads faster than that.
+	if trayIcon != nil && store != nil {
+		go refreshUnread(runCtx, log, tr, store, trayIcon, 2*time.Second)
+	}
 	var wg sync.WaitGroup
 
 	// Cancelling first, then waiting, then closing the session bus: the order is
@@ -243,11 +257,11 @@ func openHistory(log *slog.Logger) *history.Store {
 // A session without a notification area is not an error worth stopping for: the
 // client keeps notifying, and only the icon is missing. That is the difference
 // between a desktop that hosts StatusNotifierItem and one that does not.
-func startTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, quit func()) func() {
+func startTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, quit func()) (*tray.Icon, func()) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		log.Info("running without a tray icon", "reason", "no session bus")
-		return func() {}
+		return nil, func() {}
 	}
 
 	icon, err := tray.New(conn, tr.T("ntfy-desktop"), []tray.Item{
@@ -258,7 +272,7 @@ func startTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, quit 
 	if err != nil {
 		log.Warn("running without a tray icon", "error", err)
 		conn.Close()
-		return func() {}
+		return nil, func() {}
 	}
 	if err := icon.Register(); err != nil {
 		// The bus answered but nobody is listening: a bare session or a desktop
@@ -266,11 +280,12 @@ func startTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, quit 
 		log.Info("running without a tray icon", "reason", err)
 		icon.Close()
 		conn.Close()
-		return func() {}
+		return nil, func() {}
 	}
+	icon.SetQuit(quit)
 	log.Info("tray icon registered", "name", icon.BusName())
 
-	return func() {
+	return icon, func() {
 		icon.Close()
 		conn.Close()
 	}
@@ -459,5 +474,40 @@ func logResults(log *slog.Logger, results <-chan queue.Result, hist recorder) {
 		default:
 			log.Warn("unknown result", "message", r.Message.ID, "status", r.Status.String())
 		}
+	}
+}
+
+// refreshUnread keeps the icon saying how many messages are waiting.
+//
+// The number comes from the history, not from the cursor: the cursor is how far
+// the subscription got, and a message can be delivered and still unread.
+func refreshUnread(ctx context.Context, log *slog.Logger, tr *i18n.Translator, store counter, icon *tray.Icon, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+
+	last := -1
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		unread := store.CountUnread()
+		if unread == last {
+			continue
+		}
+		last = unread
+
+		label := tr.T("No unread messages")
+		if unread > 0 {
+			label = fmt.Sprintf(tr.T("%d unread messages"), unread)
+		}
+		icon.SetItems([]tray.Item{
+			{ID: 1, Label: label, Enabled: false},
+			{ID: 2, Separator: true},
+			{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: icon.Quit},
+		})
+		icon.SetTitle(label)
 	}
 }

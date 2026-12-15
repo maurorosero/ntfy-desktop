@@ -743,3 +743,59 @@ func TestFindReportsAMissingID(t *testing.T) {
 		t.Error("Find(nope) found something")
 	}
 }
+
+// TestCountUnread is the number the tray shows: what arrived and nobody marked
+// as read, across every topic.
+func TestCountUnread(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	if got := store.CountUnread(); got != 0 {
+		t.Errorf("CountUnread() on an empty store = %d; want 0", got)
+	}
+	for _, m := range []ntfy.Message{
+		{ID: "a1", Event: ntfy.EventMessage, Topic: "ops", Message: "x"},
+		{ID: "a2", Event: ntfy.EventMessage, Topic: "ops", Message: "y"},
+		{ID: "b1", Event: ntfy.EventMessage, Topic: "builds", Message: "z"},
+	} {
+		if err := store.Add(m); err != nil {
+			t.Fatalf("Add(%q) = %v", m.ID, err)
+		}
+	}
+	if got := store.CountUnread(); got != 3 {
+		t.Errorf("CountUnread() = %d; want 3", got)
+	}
+	if err := store.MarkRead("ops", "a1"); err != nil {
+		t.Fatalf("MarkRead() = %v", err)
+	}
+	if got := store.CountUnread(); got != 2 {
+		t.Errorf("CountUnread() after marking one = %d; want 2", got)
+	}
+}
+
+// TestCountUnreadReadsFromDisk is the case the tray hits: a store opened on a
+// directory with messages it has never looked at.
+func TestCountUnreadReadsFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	for _, m := range []ntfy.Message{
+		{ID: "a1", Event: ntfy.EventMessage, Topic: "ops", Message: "x"},
+		{ID: "a2", Event: ntfy.EventMessage, Topic: "ops", Message: "y"},
+	} {
+		if err := first.Add(m); err != nil {
+			t.Fatalf("Add() = %v", err)
+		}
+	}
+
+	second, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("reopening = %v", err)
+	}
+	if got := second.CountUnread(); got != 2 {
+		t.Errorf("CountUnread() on a fresh store = %d; want 2", got)
+	}
+}

@@ -11,7 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/godbus/dbus/v5"
+
+	"github.com/maurorosero/ntfy-desktop/internal/tray"
+
 	"github.com/maurorosero/ntfy-desktop/internal/history"
+	"github.com/maurorosero/ntfy-desktop/internal/i18n"
 	"github.com/maurorosero/ntfy-desktop/internal/ntfy"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
 )
@@ -522,4 +527,73 @@ func TestSuperviseForgetsTheCursor(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("stale() called %d times; want 1", calls)
 	}
+}
+
+// fakeCount is the history side of the tray refresh.
+type fakeCount struct{ n int }
+
+func (f *fakeCount) CountUnread() int { return f.n }
+
+// TestRefreshUnreadWritesTheCountOnTheIcon checks the two things the person
+// sees: the menu entry and the tooltip.
+func TestRefreshUnreadWritesTheCountOnTheIcon(t *testing.T) {
+	log, _ := newTestLogger()
+	tr := i18n.New("en")
+	count := &fakeCount{n: 3}
+
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		t.Skip("no session bus")
+	}
+	defer conn.Close()
+
+	icon, err := tray.New(conn, "ntfy-desktop", nil)
+	if err != nil {
+		t.Fatalf("tray.New() = %v", err)
+	}
+	if err := icon.Register(); err != nil {
+		t.Skipf("no notification area: %v", err)
+	}
+	defer icon.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		refreshUnread(ctx, log, tr, count, icon, 10*time.Millisecond)
+		close(done)
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	<-done
+
+	// The menu is read back through the bus, which is what the host does.
+	var revision uint32
+	var root layoutForTest
+	call := conn.Object(icon.BusName(), "/MenuBar").Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{})
+	if call.Err != nil {
+		t.Fatalf("GetLayout() = %v", call.Err)
+	}
+	if err := call.Store(&revision, &root); err != nil {
+		t.Fatalf("reading the layout: %v", err)
+	}
+	if len(root.Children) == 0 {
+		t.Fatal("the menu is empty")
+	}
+	var first layoutForTest
+	if err := root.Children[0].Store(&first); err != nil {
+		t.Fatalf("reading the first entry: %v", err)
+	}
+	if got, want := first.Props["label"].Value(), "3 unread messages"; got != want {
+		t.Errorf("the first entry reads %q; want %q", got, want)
+	}
+}
+
+// layoutForTest mirrors the shape com.canonical.dbusmenu answers with, so the
+// test can read the menu the way the host does.
+type layoutForTest struct {
+	ID       int32
+	Props    map[string]dbus.Variant
+	Children []dbus.Variant
 }

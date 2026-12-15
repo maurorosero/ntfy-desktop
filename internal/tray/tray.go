@@ -69,7 +69,9 @@ type Icon struct {
 	conn *dbus.Conn
 	name string
 
-	items []Item
+	items    []Item
+	revision uint32
+	quit     func()
 
 	props  *prop.Properties
 	title  *prop.Prop
@@ -198,5 +200,23 @@ func (t *Icon) SetIcon(name string) {
 	t.icon.Value = name
 	if t.props != nil {
 		t.props.SetMust(sniInterface, "IconName", name)
+	}
+}
+
+// SetQuit remembers how to stop the client, so a menu rebuilt later can offer it
+// again without the caller having to keep the closure around.
+func (t *Icon) SetQuit(fn func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.quit = fn
+}
+
+// Quit runs what SetQuit remembered.
+func (t *Icon) Quit() {
+	t.mu.Lock()
+	fn := t.quit
+	t.mu.Unlock()
+	if fn != nil {
+		fn()
 	}
 }
