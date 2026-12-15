@@ -717,3 +717,15 @@ msgstr ""
 
 msgid "marked %d messages as read up to %s"
 msgstr ""
+
+msgid "Watching for messages"
+msgstr ""
+
+msgid "Quit"
+msgstr ""
+
+msgid "tray icon registered"
+msgstr ""
+
+msgid "running without a tray icon"
+msgstr ""

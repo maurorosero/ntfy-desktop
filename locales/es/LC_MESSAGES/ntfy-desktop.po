@@ -717,3 +717,15 @@ msgstr "no hay ningún mensaje con ese id"
 
 msgid "marked %d messages as read up to %s"
 msgstr "marcados %d mensajes como leídos hasta %s"
+
+msgid "Watching for messages"
+msgstr "Esperando mensajes"
+
+msgid "Quit"
+msgstr "Salir"
+
+msgid "tray icon registered"
+msgstr "ícono de bandeja registrado"
+
+msgid "running without a tray icon"
+msgstr "corriendo sin ícono de bandeja"

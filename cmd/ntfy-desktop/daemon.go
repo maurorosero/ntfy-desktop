@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/godbus/dbus/v5"
+
 	"github.com/maurorosero/ntfy-desktop/internal/action"
 	"github.com/maurorosero/ntfy-desktop/internal/config"
 	"github.com/maurorosero/ntfy-desktop/internal/dialog"
@@ -21,6 +23,7 @@ import (
 	"github.com/maurorosero/ntfy-desktop/internal/platform"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
 	"github.com/maurorosero/ntfy-desktop/internal/state"
+	"github.com/maurorosero/ntfy-desktop/internal/tray"
 )
 
 // recorder is the history the daemon writes. It is declared here, where it is
@@ -123,6 +126,11 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
+
+	// The icon is the only way to reach the client without a terminal, so it is
+	// started with the subscription and taken out when it ends.
+	stopTray := startTray(runCtx, log, tr, cancel)
+	defer stopTray()
 	var wg sync.WaitGroup
 
 	// Cancelling first, then waiting, then closing the session bus: the order is
@@ -227,6 +235,45 @@ func openHistory(log *slog.Logger) *history.Store {
 	}
 	log.Info("history open", "path", dir)
 	return store
+}
+
+// startTray puts the client in the notification area and returns how to take it
+// out again.
+//
+// A session without a notification area is not an error worth stopping for: the
+// client keeps notifying, and only the icon is missing. That is the difference
+// between a desktop that hosts StatusNotifierItem and one that does not.
+func startTray(ctx context.Context, log *slog.Logger, tr *i18n.Translator, quit func()) func() {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		log.Info("running without a tray icon", "reason", "no session bus")
+		return func() {}
+	}
+
+	icon, err := tray.New(conn, tr.T("ntfy-desktop"), []tray.Item{
+		{ID: 1, Label: tr.T("Watching for messages"), Enabled: false},
+		{ID: 2, Separator: true},
+		{ID: 3, Label: tr.T("Quit"), Enabled: true, OnClick: quit},
+	})
+	if err != nil {
+		log.Warn("running without a tray icon", "error", err)
+		conn.Close()
+		return func() {}
+	}
+	if err := icon.Register(); err != nil {
+		// The bus answered but nobody is listening: a bare session or a desktop
+		// without an indicator host.
+		log.Info("running without a tray icon", "reason", err)
+		icon.Close()
+		conn.Close()
+		return func() {}
+	}
+	log.Info("tray icon registered", "name", icon.BusName())
+
+	return func() {
+		icon.Close()
+		conn.Close()
+	}
 }
 
 // openState opens the read cursors under the user's cache directory. Without
