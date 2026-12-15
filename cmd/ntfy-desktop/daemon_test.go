@@ -26,6 +26,30 @@ type fakeHistory struct {
 	readErr error
 }
 
+// fakeCursor records where the daemon says it has read up to, so a test can
+// check the cursor without touching a file.
+type fakeCursor struct {
+	mu     sync.Mutex
+	topics map[string]string
+}
+
+func (f *fakeCursor) Set(topic, id string, when time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.topics == nil {
+		f.topics = map[string]string{}
+	}
+	f.topics[topic] = id
+	return nil
+}
+
+func (f *fakeCursor) last(topic string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id, ok := f.topics[topic]
+	return id, ok
+}
+
 func (f *fakeHistory) Add(m ntfy.Message) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -75,15 +99,6 @@ func (f *fakeHistory) readIDs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.read...)
-}
-
-// fakeLatest is the history as a subscription sees it: the last entry of every
-// topic.
-type fakeLatest struct{ entries map[string]history.Entry }
-
-func (f fakeLatest) Latest(topic string) (history.Entry, bool) {
-	e, ok := f.entries[topic]
-	return e, ok
 }
 
 // capture keeps the records of a logger, so a test can assert that a failure was
@@ -457,101 +472,27 @@ func TestLogResultsReportsAMarkFailure(t *testing.T) {
 	}
 }
 
-func TestStartID(t *testing.T) {
-	at := func(hour int) time.Time { return time.Date(2026, 11, 20, hour, 0, 0, 0, time.UTC) }
+// TestDeliverMovesTheReadCursor keeps the two stores apart in practice: the
+// cursor follows what was processed, so a restart does not ask the server again
+// and emptying the history cannot drag it back.
+func TestDeliverMovesTheReadCursor(t *testing.T) {
+	log, _ := newTestLogger()
+	cur := &fakeCursor{}
+	m := ntfy.Message{ID: "m9", Event: ntfy.EventMessage, Topic: "ops", Time: 1766000000}
 
-	cases := []struct {
-		name    string
-		store   resumable
-		topics  []string
-		wantID  string
-		comment string
-	}{
-		{
-			name:   "no history at all",
-			store:  nil,
-			topics: []string{"ops"},
-			wantID: "",
-		},
-		{
-			name:   "an empty history",
-			store:  fakeLatest{},
-			topics: []string{"ops"},
-			wantID: "",
-		},
-		{
-			name:   "one topic resumes after its newest message",
-			store:  fakeLatest{entries: map[string]history.Entry{"ops": {ID: "m3", Time: at(9)}}},
-			topics: []string{"ops"},
-			wantID: "m3",
-		},
-		{
-			name: "a topic the history never saw contributes nothing",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"ops": {ID: "m3", Time: at(9)},
-			}},
-			topics: []string{"ops", "other"},
-			wantID: "m3",
-		},
-		{
-			name: "two topics share the oldest of their newest ids",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"ops":    {ID: "m3", Time: at(9)},
-				"builds": {ID: "b1", Time: at(7)},
-			}},
-			topics:  []string{"ops", "builds"},
-			wantID:  "b1",
-			comment: "the older id cannot skip either topic",
-		},
-		{
-			name: "the configured order does not change the answer",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"ops":    {ID: "m3", Time: at(9)},
-				"builds": {ID: "b1", Time: at(7)},
-			}},
-			topics: []string{"builds", "ops"},
-			wantID: "b1",
-		},
-		{
-			name: "a configured topic with nothing stored is ignored",
-			store: fakeLatest{entries: map[string]history.Entry{
-				"other": {ID: "x1", Time: at(1)},
-			}},
-			topics: []string{"ops"},
-			wantID: "",
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := startID(c.store, c.topics); got != c.wantID {
-				t.Errorf("startID(%v) = %q; want %q (%s)", c.topics, got, c.wantID, c.comment)
-			}
-		})
+	deliver(context.Background(), log, m, ports{cur: cur})
+
+	got, ok := cur.last("ops")
+	if !ok || got != "m9" {
+		t.Errorf("cursor = %q, %v; want m9", got, ok)
 	}
 }
 
-// TestStartIDUsesTheStore keeps the helper honest against the real store: what
-// was written to disk is what the subscription resumes from.
-func TestStartIDUsesTheStore(t *testing.T) {
-	store, err := history.Open(t.TempDir(), history.DefaultLimit)
-	if err != nil {
-		t.Fatalf("history.Open() = %v; want no error", err)
-	}
-	if got := startID(store, []string{"ops"}); got != "" {
-		t.Errorf("startID() on an empty store = %q; want it empty", got)
-	}
+// TestDeliverWithoutACursorDoesNotPanic covers a session where the cursor file
+// could not be opened: the message is delivered and nothing else happens.
+func TestDeliverWithoutACursorDoesNotPanic(t *testing.T) {
+	log, _ := newTestLogger()
+	m := ntfy.Message{ID: "m1", Event: ntfy.EventMessage, Topic: "ops"}
 
-	added := []ntfy.Message{
-		{ID: "m1", Event: ntfy.EventMessage, Topic: "ops", Time: 100, Message: "one"},
-		{ID: "m2", Event: ntfy.EventMessage, Topic: "ops", Time: 200, Message: "two"},
-	}
-	for _, m := range added {
-		if err := store.Add(m); err != nil {
-			t.Fatalf("Add(%q) = %v; want no error", m.ID, err)
-		}
-	}
-
-	if got := startID(store, []string{"ops"}); got != "m2" {
-		t.Errorf("startID() = %q; want %q", got, "m2")
-	}
+	deliver(context.Background(), log, m, ports{})
 }

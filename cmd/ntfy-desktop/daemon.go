@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/maurorosero/ntfy-desktop/internal/action"
 	"github.com/maurorosero/ntfy-desktop/internal/config"
@@ -19,6 +20,7 @@ import (
 	"github.com/maurorosero/ntfy-desktop/internal/ntfy"
 	"github.com/maurorosero/ntfy-desktop/internal/platform"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
+	"github.com/maurorosero/ntfy-desktop/internal/state"
 )
 
 // recorder is the history the daemon writes. It is declared here, where it is
@@ -31,10 +33,11 @@ type recorder interface {
 	MarkRead(topic, id string) error
 }
 
-// resumable is the part of the history that tells a subscription where to
-// start: the last message it knows of each topic.
-type resumable interface {
-	Latest(topic string) (history.Entry, bool)
+// cursor is the part of the read state that tells a subscription where to
+// start. It is not the history: the messages can be emptied without moving it,
+// which is the whole point of keeping the two apart.
+type cursor interface {
+	Set(topic, id string, when time.Time) error
 }
 
 // ports are what the supervisor reaches: the notification of the desktop, the
@@ -44,6 +47,7 @@ type ports struct {
 	show   func(context.Context, ntfy.Message) error
 	submit func(ntfy.Message) error
 	hist   recorder
+	cur    cursor
 }
 
 // runDaemon is the command the service unit starts: it reads the configuration,
@@ -131,14 +135,16 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		}
 	}()
 
-	// The subscription starts after the last message the history kept, so what
-	// arrived while the program was not running is read back from the server.
+	// The subscription resumes from the cursor, not from the history: emptying
+	// the messages must not make the client read back what was already seen.
+	cursors := openState(log)
+	adoptHistory(cursors, store, cfg.Topics, log)
 	since := ""
-	if store != nil {
-		since = startID(store, cfg.Topics)
+	if cursors != nil {
+		since = cursors.Resume(cfg.Topics)
 	}
 	if since != "" {
-		log.Info("resuming the subscription from the history", "since", since)
+		log.Info("resuming the subscription from the read cursor", "since", since)
 	}
 	client := ntfy.New(cfg, ntfy.WithSince(since))
 	msgs, failures := client.Subscribe(runCtx)
@@ -168,7 +174,7 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		show = notifier.Show
 	}
 
-	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist})
+	supervise(runCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors})
 }
 
 // openHistory opens the store under the user's cache directory. A store that
@@ -194,33 +200,50 @@ func openHistory(log *slog.Logger) *history.Store {
 	return store
 }
 
-// startID is where the subscription resumes from: the newest message the
-// history kept among the configured topics.
-//
-// The protocol takes one since for a whole subscription, so several topics
-// share it. The oldest of their newest ids is the one that cannot skip a topic;
-// the price is re-reading some messages, which deliver skips by asking the store
-// before it notifies. A topic without anything stored contributes nothing, and
-// an empty history yields an empty id: the subscription then starts live.
-func startID(store resumable, topics []string) string {
-	if store == nil {
-		return ""
+// openState opens the read cursors under the user's cache directory. Without
+// them the daemon still works: it resumes live instead of refusing to start.
+func openState(log *slog.Logger) *state.Store {
+	dir, err := state.DefaultDir()
+	if err != nil {
+		log.Error("running without a read cursor", "error", err)
+		return nil
 	}
-	var oldest history.Entry
-	found := false
+	st, err := state.Open(dir)
+	if err != nil {
+		log.Error("running without a read cursor", "path", dir, "error", err)
+		return nil
+	}
+	for _, warning := range st.Warnings() {
+		log.Warn("a stored read cursor was discarded", "error", warning)
+	}
+	log.Info("read cursor open", "path", st.Path())
+	return st
+}
+
+// adoptHistory seeds the cursor from what the history already holds, topic by
+// topic and only when the cursor has nothing.
+//
+// A client that ran before the cursor existed would otherwise resume live and
+// skip what it never saw. Seeding once is enough: from then on the cursor moves
+// with what arrives, and the history can be emptied without dragging it back.
+func adoptHistory(st *state.Store, store *history.Store, topics []string, log *slog.Logger) {
+	if st == nil || store == nil {
+		return
+	}
 	for _, topic := range topics {
-		e, ok := store.Latest(topic)
+		if _, ok := st.Last(topic); ok {
+			continue
+		}
+		entry, ok := store.Latest(topic)
 		if !ok {
 			continue
 		}
-		if !found || e.Time.Before(oldest.Time) {
-			oldest, found = e, true
+		if err := st.Set(topic, entry.ID, entry.Time); err != nil {
+			log.Warn("seeding the read cursor from the history", "topic", topic, "error", err)
+			continue
 		}
+		log.Info("read cursor seeded from the history", "topic", topic, "since", entry.ID)
 	}
-	if !found {
-		return ""
-	}
-	return oldest.ID
 }
 
 // supervise drains the subscription until ctx ends. Both channels are closed by
@@ -286,6 +309,16 @@ func deliver(ctx context.Context, log *slog.Logger, m ntfy.Message, p ports) {
 		}
 		if err := p.hist.Add(m); err != nil {
 			log.Warn("storing the message in the history", "message", m.ID, "error", err)
+		}
+	}
+
+	// The cursor follows what was processed, not what was read one by one: it
+	// is the point the subscription resumes from. Advancing it here means a
+	// restart does not ask the server for what this client already delivered,
+	// and emptying the history later cannot drag it back.
+	if p.cur != nil {
+		if err := p.cur.Set(m.Topic, m.ID, time.Unix(m.Time, 0)); err != nil {
+			log.Warn("moving the read cursor", "message", m.ID, "error", err)
 		}
 	}
 
