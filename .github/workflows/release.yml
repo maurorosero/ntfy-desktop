@@ -102,8 +102,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: el cuerpo de la release
         # goreleaser ignora --release-notes en esta versión, así que el cuerpo se
-        # escribe después, con el mismo archivo: si no se aplicara, el paso falla.
-        run: gh release edit "${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/release-notes.md"
+        # escribe después, con el mismo archivo. Los dos `test` existen porque el
+        # 0.4.0 salió con el cuerpo vacío: el paso no falló, `gh` aceptó un
+        # archivo vacío y la release quedó sin notas. Un cuerpo vacío ahora rompe
+        # el job.
+        run: |
+          test -s "${RUNNER_TEMP}/release-notes.md"
+          gh release edit "${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/release-notes.md"
+          test -n "$(gh release view "${GITHUB_REF_NAME}" --json body --jq .body)"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: el repositorio de paquetes
