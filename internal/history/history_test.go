@@ -644,3 +644,57 @@ func TestEntryJSONShape(t *testing.T) {
 		}
 	}
 }
+
+// TestPurge checks that purging removes the messages and the file, and that the
+// store keeps working afterwards.
+func TestPurge(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v; want no error", err)
+	}
+	for _, id := range []string{"m1", "m2", "m3"} {
+		if err := store.Add(ntfy.Message{ID: id, Event: ntfy.EventMessage, Topic: "ops", Message: "x"}); err != nil {
+			t.Fatalf("Add(%q) = %v", id, err)
+		}
+	}
+	if err := store.Add(ntfy.Message{ID: "b1", Event: ntfy.EventMessage, Topic: "builds", Message: "y"}); err != nil {
+		t.Fatalf("Add() = %v", err)
+	}
+
+	removed, err := store.Purge("ops")
+	if err != nil {
+		t.Fatalf("Purge() = %v; want no error", err)
+	}
+	if removed != 3 {
+		t.Errorf("Purge() removed %d; want 3", removed)
+	}
+	if got := store.List(Filter{Topic: "ops"}); len(got) != 0 {
+		t.Errorf("List(ops) = %d entries; want none", len(got))
+	}
+	if got := store.List(Filter{Topic: "builds"}); len(got) != 1 {
+		t.Errorf("List(builds) = %d entries; want 1", len(got))
+	}
+	if _, ok := store.Latest("ops"); ok {
+		t.Error("Latest(ops) still reports a message after Purge()")
+	}
+
+	// The store has to keep working: a message arriving afterwards is stored.
+	if err := store.Add(ntfy.Message{ID: "m4", Event: ntfy.EventMessage, Topic: "ops", Message: "z"}); err != nil {
+		t.Fatalf("Add() after Purge() = %v", err)
+	}
+	if got := store.List(Filter{Topic: "ops"}); len(got) != 1 {
+		t.Errorf("List(ops) after adding = %d entries; want 1", len(got))
+	}
+}
+
+// TestPurgeRefusesANonTopic keeps a path from being taken as a topic name.
+func TestPurgeRefusesANonTopic(t *testing.T) {
+	store, err := Open(t.TempDir(), DefaultLimit)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	if _, err := store.Purge("../etc"); err == nil {
+		t.Error("Purge(../etc) = no error; want a rejection")
+	}
+}

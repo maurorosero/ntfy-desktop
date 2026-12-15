@@ -273,6 +273,41 @@ func (s *Store) Latest(topic string) (Entry, bool) {
 	return entries[0], true
 }
 
+// Topics lists the topics the store holds, in no particular order.
+func (s *Store) Topics() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.topics))
+	for topic := range s.topics {
+		out = append(out, topic)
+	}
+	return out
+}
+
+// Purge removes every message stored for a topic and returns how many there
+// were. The read cursor is not touched: it does not live here, and emptying the
+// messages is not the same as forgetting how far they were read.
+func (s *Store) Purge(topic string) (int, error) {
+	if !topicPattern.MatchString(topic) {
+		return 0, fmt.Errorf("%q is not a topic name", topic)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tf, err := s.load(topic)
+	if err != nil {
+		return 0, err
+	}
+	removed := len(tf.entries)
+	delete(s.topics, topic)
+
+	if err := os.Remove(filepath.Join(s.dir, topic+fileSuffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("removing %s: %w", tf.path, err)
+	}
+	return removed, nil
+}
+
 // Compact rewrites the topic file with the entries the store keeps, so the
 // records that are no longer needed stop taking space. Add and MarkRead call it
 // on their own once the file grows past the limit plus a quarter.

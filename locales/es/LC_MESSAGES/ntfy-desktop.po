@@ -684,3 +684,21 @@ msgstr "Reanudando desde ahora"
 
 msgid "The messages this client was resuming from are no longer on the server. What arrives from now on will be shown."
 msgstr "Los mensajes desde donde este cliente reanudaba ya no están en el servidor. Se mostrará lo que llegue de ahora en adelante."
+
+msgid "with history, discards what is stored and resumes from now"
+msgstr "con history, descarta lo guardado y reanuda desde ahora"
+
+msgid "--skip only makes sense with history"
+msgstr "--skip solo tiene sentido con history"
+
+msgid "--skip and --unread ask for opposite things"
+msgstr "--skip y --unread piden cosas opuestas"
+
+msgid "there is nothing stored to discard"
+msgstr "no hay nada guardado para descartar"
+
+msgid "discarded %d messages from %d topics"
+msgstr "descartados %d mensajes de %d topics"
+
+msgid "restart the service so it resumes from now: systemctl --user restart ntfy-desktop"
+msgstr "reiniciá el servicio para que reanude desde ahora: systemctl --user restart ntfy-desktop"
