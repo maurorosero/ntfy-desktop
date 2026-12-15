@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nothing yet.
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- The tray can clear the stored messages after asking first, and the read cursor stays where it was: clearing is not forgetting what was read.
+- `history --mark-read <id>` marks every message up to that one as read and moves the read cursor there, so what arrived after stays unread.
+- The tray menu lists the newest messages by title; choosing one marks everything up to it as read and opens its link when it has one.
+- The tray can silence notifications for 30 minutes, one hour or two hours; the icon says until when, and the messages keep arriving to the history meanwhile.
+- The tray can reconnect the subscription without restarting the service, re-reading the read cursor from disk so a change made meanwhile takes effect.
+- When the client runs as a user service, the tray offers to restart it; the order leaves through a transient unit so the restart survives the process that asked for it.
+- `history --skip` discards the stored messages and the read cursor, so a backlog already read somewhere else does not come back on the next start.
+- A message can make a sound, by priority: the desktop is asked for its own sound and, when it ignores it, the client plays a file with pw-play, paplay, aplay or ffplay.
+- The client shows an icon in the desktop's notification area, with a menu that works without a terminal.
+- The tray icon says how many messages are waiting, in its menu and its tooltip, and updates without a restart.
+
+### Changed
+
+- The subscription resumes from a read cursor kept in its own file, so emptying the local history no longer makes the client read back from the server what was already seen.
+
+### Fixed
+
+- The client notices when the server no longer caches the point it was resuming from, forgets that point and says so once, instead of asking for it again on every retry.
+
 ## [0.3.6] - 2026-11-24
 
 ### Fixed
@@ -187,5 +210,6 @@ First public skeleton. The binary does not connect to an ntfy server yet.
 [0.3.2]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.3.2
 [0.3.5]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.3.5
 [0.3.6]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.3.6
-[Unreleased]: https://github.com/maurorosero/ntfy-desktop/compare/v0.3.6...HEAD
+[0.4.0]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.0
+[Unreleased]: https://github.com/maurorosero/ntfy-desktop/compare/v0.4.0...HEAD
 [0.0.1]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.0.1

@@ -186,3 +186,32 @@ binary, so a different prefix starts too.
 | `XDG_CACHE_HOME` | where `ntfy-desktop/history` is written |
 | `XDG_CURRENT_DESKTOP` | which dialog tool to use: `kdialog` on KDE, `zenity` elsewhere |
 | `LC_ALL`, `LC_MESSAGES`, `LANG` | the language, with `C` and `POSIX` falling back to `en` |
+
+## The tray
+
+When the client runs with a desktop session, it puts an icon in the notification
+area. The menu offers, in this order:
+
+- how many messages are waiting, or until when the notifications are paused;
+- the newest messages by title: choosing one marks everything up to it as read
+  and opens its link when it has one;
+- pause for 30 minutes, one hour or two hours, and resume;
+- clear the stored history, which asks for a second click;
+- reconnect the subscription without restarting the service;
+- restart the service, and only when systemd is running the client;
+- quit.
+
+The icon is a StatusNotifierItem, so it needs no GTK and no Qt: the desktop draws
+it. A session without a notification area is not an error — the client keeps
+notifying and only the icon is missing.
+
+## Reading without a window
+
+The stored messages are a cache; how far they were read is a cursor of its own,
+so clearing the history does not make the client read back from the server.
+
+```sh
+ntfy-desktop history --unread          # what has not been read
+ntfy-desktop history --skip            # discard what is stored and resume from now
+ntfy-desktop history --mark-read ID    # read up to that message, not beyond it
+```
