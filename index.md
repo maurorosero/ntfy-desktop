@@ -35,3 +35,5 @@ sudo dnf install ntfy-desktop
 - `ntfy-desktop_0.4.1_linux_arm64.deb`
 - `ntfy-desktop_0.4.2_linux_amd64.deb`
 - `ntfy-desktop_0.4.2_linux_arm64.deb`
+- `ntfy-desktop_0.4.3_linux_amd64.deb`
+- `ntfy-desktop_0.4.3_linux_arm64.deb`
