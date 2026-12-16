@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -148,10 +149,12 @@ func (s *Store) Forget(topic string) error {
 
 // Resume is where a subscription to several topics resumes from.
 //
-// The protocol takes one since for a whole subscription, so the topics share
-// it: the oldest of their cursors is the one that cannot skip a topic. A topic
-// without a cursor contributes nothing, and no cursors at all yield an empty
-// id, which starts the subscription live.
+// The protocol takes one since for a whole subscription. With a single topic
+// the cursor id is exact, so it is used. With several it is not: an id belongs
+// to one topic, and the server answers the others from the beginning of their
+// cache, which re-delivers what was already read. There the cursor time is used
+// instead, in seconds, which every topic can honour; the border second may come
+// back and the history keeps it from being shown twice.
 func (s *Store) Resume(topics []string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -168,6 +171,9 @@ func (s *Store) Resume(topics []string) string {
 	}
 	if !found {
 		return ""
+	}
+	if len(topics) > 1 {
+		return strconv.FormatInt(oldest.Time.Unix(), 10)
 	}
 	return oldest.ID
 }

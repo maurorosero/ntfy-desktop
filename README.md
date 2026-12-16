@@ -8,7 +8,7 @@ ntfy has a web app, a mobile app and a CLI — but no desktop client for Linux. 
 client: it subscribes to a topic, shows what arrives as native notifications, lets you answer
 requests from a desktop dialog, publishes messages back and lives in the notification area.
 
-**Status: 0.4.0.** The daemon subscribes, notifies, asks for decisions one at a time, runs the chosen
+**Status: 0.4.** The daemon subscribes, notifies, asks for decisions one at a time, runs the chosen
 action and keeps a history; `publish`, `history` and `config` work from the terminal; the client
 installs as a user service that starts with the graphical session and puts an icon in the tray.
 Verified end to end on KDE Plasma 6.6.7 (Wayland) and 6.3.6 (X11): a message published from another
