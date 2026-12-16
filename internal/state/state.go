@@ -40,17 +40,24 @@ type Cursor struct {
 }
 
 // file is what the cursor file holds on disk.
+//
+// Delivered is not the history: it is what the client handed to the person, and it
+// outlives the messages they may have cleared. Without it, a server that answers a
+// since from the beginning of its cache — or from the same second — would show them
+// the same notifications again.
 type file struct {
-	Version int               `json:"version"`
-	Topics  map[string]Cursor `json:"topics"`
+	Version   int                 `json:"version"`
+	Topics    map[string]Cursor   `json:"topics"`
+	Delivered map[string][]string `json:"delivered,omitempty"`
 }
 
 // Store is the set of cursors, one per topic, backed by a file.
 type Store struct {
-	mu       sync.Mutex
-	path     string
-	topics   map[string]Cursor
-	warnings []error
+	mu        sync.Mutex
+	path      string
+	topics    map[string]Cursor
+	delivered map[string][]string
+	warnings  []error
 }
 
 // DefaultDir is where the cursors of the current user live. It is the same
@@ -72,7 +79,11 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", dir, err)
 	}
-	s := &Store{path: filepath.Join(dir, fileName), topics: map[string]Cursor{}}
+	s := &Store{
+		path:      filepath.Join(dir, fileName),
+		topics:    map[string]Cursor{},
+		delivered: map[string][]string{},
+	}
 
 	data, err := os.ReadFile(s.path)
 	switch {
@@ -95,6 +106,9 @@ func Open(dir string) (*Store, error) {
 		if c.ID != "" {
 			s.topics[topic] = c
 		}
+	}
+	for topic, ids := range f.Delivered {
+		s.delivered[topic] = ids
 	}
 	return s, nil
 }
@@ -196,7 +210,7 @@ func (s *Store) Resume(topics []string) string {
 // save writes the file through a temporary one, so a crash leaves either the
 // old cursors or the new ones and never half a file.
 func (s *Store) save() error {
-	f := file{Version: version, Topics: s.topics}
+	f := file{Version: version, Topics: s.topics, Delivered: s.delivered}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding the cursors: %w", err)
@@ -229,4 +243,43 @@ func (s *Store) save() error {
 		return fmt.Errorf("renaming %s to %s: %w", name, s.path, err)
 	}
 	return nil
+}
+
+// maxDelivered is how many delivered ids a topic remembers. The history the person
+// sees can be cleared; this cannot, and a few hundred ids cover far more than the
+// messages a cache keeps for the short while a reconnect needs.
+const maxDelivered = 200
+
+// Delivered reports whether the message was already handed over, whether or not it
+// is still in the history.
+func (s *Store) Delivered(topic, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, visto := range s.delivered[topic] {
+		if visto == id {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkDelivered remembers a message as handed over. It never fails: losing this
+// record at worst shows a message twice, which is the lesser evil.
+func (s *Store) MarkDelivered(topic, id string) error {
+	if topic == "" || id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, visto := range s.delivered[topic] {
+		if visto == id {
+			return nil // ya estaba: nada que guardar (y el mutex no es reentrante)
+		}
+	}
+	ids := append(s.delivered[topic], id)
+	if len(ids) > maxDelivered {
+		ids = ids[len(ids)-maxDelivered:]
+	}
+	s.delivered[topic] = ids
+	return s.save()
 }

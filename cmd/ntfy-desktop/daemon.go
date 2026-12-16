@@ -56,6 +56,11 @@ type counter interface {
 type cursor interface {
 	Set(topic, id string, when time.Time) error
 	Forget(topic string) error
+	// Delivered and MarkDelivered are what keeps a message from being shown twice
+	// even after the person clears the history: the history is theirs to empty,
+	// this record is not.
+	Delivered(topic, id string) bool
+	MarkDelivered(topic, id string) error
 }
 
 // ports are what the supervisor reaches: the notification of the desktop, the
@@ -457,6 +462,15 @@ func adoptHistory(st *state.Store, store *history.Store, topics []string, log *s
 		return
 	}
 	for _, topic := range topics {
+		// Lo que el historial ya tiene se entregó antes de esta versión: marcarlo
+		// evita que el primer arranque lo vuelva a mostrar si el servidor lo reenvía.
+		for _, e := range store.List(history.Filter{Topic: topic, Limit: 200}) {
+			if err := st.MarkDelivered(topic, e.ID); err != nil {
+				log.Warn("recording the history as delivered", "topic", topic, "error", err)
+				break
+			}
+		}
+
 		if _, ok := st.Last(topic); ok {
 			continue
 		}
@@ -524,6 +538,13 @@ func deliver(ctx context.Context, log *slog.Logger, m ntfy.Message, p ports) {
 		log.Debug("event without a message", "event", m.Event)
 		return
 	}
+	// A message already handed over is not handed over again. ntfy answers a since
+	// with everything sharing its second, and with the whole topic when it cannot
+	// resolve the id at all: both come back looking new.
+	if p.cur != nil && p.cur.Delivered(m.Topic, m.ID) {
+		log.Debug("message already delivered, dropped", "message", m.ID, "topic", m.Topic)
+		return
+	}
 	// A message older than the cursor was read before this connection started. The
 	// server sends them when the since it was given is not in its cache, and showing
 	// them would make every reconnect look like a fresh start.
@@ -557,6 +578,9 @@ func deliver(ctx context.Context, log *slog.Logger, m ntfy.Message, p ports) {
 	if p.cur != nil {
 		if err := p.cur.Set(m.Topic, m.ID, time.Unix(m.Time, 0)); err != nil {
 			log.Warn("moving the read cursor", "message", m.ID, "error", err)
+		}
+		if err := p.cur.MarkDelivered(m.Topic, m.ID); err != nil {
+			log.Warn("recording the message as delivered", "message", m.ID, "error", err)
 		}
 	}
 
