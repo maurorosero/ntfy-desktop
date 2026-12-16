@@ -207,13 +207,6 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 	// the messages must not make the client read back what was already seen.
 	cursors := openState(log)
 	adoptHistory(cursors, store, cfg.Topics, log)
-	since := ""
-	if cursors != nil {
-		since = cursors.Resume(cfg.Topics)
-	}
-	if since != "" {
-		log.Info("resuming the subscription from the read cursor", "since", since)
-	}
 
 	// Without a dialog tool the messages are still shown; the decisions they
 	// carry are logged instead of asked, because there is nowhere to ask them.
