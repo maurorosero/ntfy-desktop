@@ -122,18 +122,33 @@ func (s *Store) Last(topic string) (Cursor, bool) {
 	return c, ok
 }
 
-// Set moves the cursor of a topic and saves the file.
+// Set moves the cursor of a topic forward and saves the file.
 //
 // An empty id is ignored: it would resume the subscription from the beginning,
-// which is never what a caller means.
+// which is never what a caller means. And it never goes back: after the server
+// answers with the beginning of its cache — which it does for a since it cannot
+// resolve — the old messages would otherwise drag the cursor with them, and every
+// later connection would replay from there.
 func (s *Store) Set(topic, id string, when time.Time) error {
 	if topic == "" || id == "" {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if actual, ok := s.topics[topic]; ok && actual.Time.After(when) {
+		return nil
+	}
 	s.topics[topic] = Cursor{ID: id, Time: when}
 	return s.save()
+}
+
+// Time is how far a topic has been read, so a subscription can tell apart what it
+// asked for from what the server sent anyway.
+func (s *Store) Time(topic string) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.topics[topic]
+	return c.Time, ok
 }
 
 // Forget drops the cursor of a topic, so it resumes from now.

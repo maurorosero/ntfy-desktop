@@ -193,6 +193,43 @@ func TestDeliverStoresOnlyMessages(t *testing.T) {
 
 // TestDeliverShowsAndQueues checks that the history does not replace the rest of
 // the delivery: the notification is still shown and a decision is still queued.
+// TestDeliverDropsWhatWasAlreadyRead is the guard against the server answering
+// from the beginning of its cache: a message older than the cursor was read
+// before this connection existed, so it is not shown again.
+func TestDeliverDropsWhatWasAlreadyRead(t *testing.T) {
+	log, _ := newTestLogger()
+	mostrados := 0
+	p := ports{
+		show:   func(context.Context, ntfy.Message) error { mostrados++; return nil },
+		hist:   &fakeHistory{},
+		cur:    &fakeCursor{},
+		muted:  func() bool { return false },
+		resume: time.Date(2026, 12, 16, 9, 19, 0, 0, time.UTC),
+	}
+
+	viejo := ntfy.Message{ID: "viejo", Event: "message", Topic: "mrhome", Message: "de ayer",
+		Time: time.Date(2026, 12, 16, 9, 18, 0, 0, time.UTC).Unix()}
+	deliver(context.Background(), log, viejo, p)
+	if mostrados != 0 {
+		t.Errorf("a message from before the cursor was shown %d time(s); want 0", mostrados)
+	}
+
+	nuevo := ntfy.Message{ID: "nuevo", Event: "message", Topic: "mrhome", Message: "de ahora",
+		Time: time.Date(2026, 12, 16, 9, 20, 0, 0, time.UTC).Unix()}
+	deliver(context.Background(), log, nuevo, p)
+	if mostrados != 1 {
+		t.Errorf("a message after the cursor was shown %d time(s); want 1", mostrados)
+	}
+
+	// Sin cursor no hay línea que respetar: todo lo que llega es nuevo.
+	libre := p
+	libre.resume = time.Time{}
+	deliver(context.Background(), log, viejo, libre)
+	if mostrados != 2 {
+		t.Errorf("without a cursor the message was shown %d time(s) in total; want 2", mostrados)
+	}
+}
+
 func TestDeliverShowsAndQueues(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -686,6 +723,67 @@ func TestTheAlarmRunsWithTheNotification(t *testing.T) {
 	})
 	if rang != 0 {
 		t.Errorf("the alarm ran %d times while paused; want 0", rang)
+	}
+}
+
+// TestReconnectKeepsTheCursor is the other half of the same bug: the menu's
+// Reconnect drops the subscription and builds it again, so it has to resume from
+// the cursor and not from the beginning of the cache.
+func TestReconnectKeepsTheCursor(t *testing.T) {
+	pedidos := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pedidos <- r.URL.Query().Get("since")
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	cursors, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open() = %v; want no error", err)
+	}
+	if err := cursors.Set("ops", "ID-OPS", time.Unix(1000, 0)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+
+	cfg := config.Config{ServerURL: srv.URL, Topics: []string{"ops"}, LogLevel: "error"}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	reconectar := newReconnect()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		subscribeTopic(ctx, log, cfg, "ops", cursors, reconectar, ports{})
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	esperar := func(que string) string {
+		select {
+		case since := <-pedidos:
+			return since
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no llegó la suscripción %s", que)
+			return ""
+		}
+	}
+
+	if got := esperar("inicial"); got != "ID-OPS" {
+		t.Fatalf("the first subscription resumed from %q; want ID-OPS", got)
+	}
+
+	reconectar.fire()
+
+	if got := esperar("tras reconectar"); got != "ID-OPS" {
+		t.Errorf("after Reconnect it resumed from %q; want its own cursor ID-OPS: a reconnect must not read the cache back", got)
 	}
 }
 

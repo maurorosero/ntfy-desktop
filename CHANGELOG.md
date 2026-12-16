@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nothing yet.
 
+## [0.4.3] - 2026-12-16
+
+### Fixed
+
+- El cursor de lectura ya no retrocede y no se notifica un mensaje anterior a él. Cuando el `since` no está en la caché, el servidor contesta con el topic entero en vez de dar un error: esos mensajes volvían como nuevos y arrastraban el cursor hacia atrás, de modo que cada reconexión empezaba desde un punto más viejo — con 48 horas de caché, el topic completo.
+
 ## [0.4.2] - 2026-12-16
 
 ### Fixed
@@ -228,5 +234,6 @@ First public skeleton. The binary does not connect to an ntfy server yet.
 [0.4.0]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.0
 [0.4.1]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.1
 [0.4.2]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.2
-[Unreleased]: https://github.com/maurorosero/ntfy-desktop/compare/v0.4.2...HEAD
+[0.4.3]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.3
+[Unreleased]: https://github.com/maurorosero/ntfy-desktop/compare/v0.4.3...HEAD
 [0.0.1]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.0.1

@@ -29,6 +29,28 @@ func open(t *testing.T, dir string) *Store {
 	return s
 }
 
+func TestSetNeverMovesTheCursorBack(t *testing.T) {
+	s := open(t, t.TempDir())
+	if err := s.Set("ops", "m3", at(9)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+	// The server answers a since it cannot resolve from the beginning of its
+	// cache: those old messages must not drag the cursor with them.
+	if err := s.Set("ops", "m1", at(7)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+	c, ok := s.Last("ops")
+	if !ok || c.ID != "m3" {
+		t.Errorf("the cursor is %q (%v); want m3: it must not go back", c.ID, ok)
+	}
+	if err := s.Set("ops", "m4", at(10)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+	if c, _ := s.Last("ops"); c.ID != "m4" {
+		t.Errorf("the cursor is %q; want m4: it has to keep moving forward", c.ID)
+	}
+}
+
 func TestResume(t *testing.T) {
 	cases := []struct {
 		name    string
