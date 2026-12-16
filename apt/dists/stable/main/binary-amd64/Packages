@@ -1,14 +1,14 @@
 Package: ntfy-desktop
-Version: 0.4.3
+Version: 0.4.4
 Architecture: amd64
 Maintainer: Mauro Rosero <mauro@rosero.one>
-Installed-Size: 9795
+Installed-Size: 9803
 Recommends: kdialog, zenity
-Filename: pool/main/n/ntfy-desktop/ntfy-desktop_0.4.3_linux_amd64.deb
-Size: 4179748
-MD5sum: fc203140fccfc70a7e22688a146f2c45
-SHA1: 0ed4a6aafb9ebebaa0171d449572f7b416da8a89
-SHA256: 191b08fb4ebd05b4fca4926367db2f749de543b162bea129fb2eb3bbcba11492
+Filename: pool/main/n/ntfy-desktop/ntfy-desktop_0.4.4_linux_amd64.deb
+Size: 4181488
+MD5sum: 38ce93c369bacf57ccf1463572e50a77
+SHA1: 5b2e453d5378a5e8581c1e88bf68dedfb71f7008
+SHA256: 938fb8a19d0bd6c872a6bf9e60446e27861d91dc08c54d6673aa9628a342c1a9
 Section: utils
 Priority: optional
 Homepage: https://github.com/maurorosero/ntfy-desktop
