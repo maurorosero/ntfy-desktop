@@ -118,6 +118,22 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestAddDoesNotWriteTheSameMessageTwice(t *testing.T) {
+	s := openStore(t, t.TempDir(), 0)
+	m := message("dup1", "work-alerts", "Title", "Body", 100)
+	for i := 0; i < 3; i++ {
+		if err := s.Add(m); err != nil {
+			t.Fatalf("Add() = error %v; want no error", err)
+		}
+	}
+	if got := records(t, s, "work-alerts"); got != 1 {
+		t.Errorf("the topic file has %d line(s); want 1: a re-delivered message is not written again", got)
+	}
+	if got := ids(s.List(Filter{})); len(got) != 1 || got[0] != "dup1" {
+		t.Errorf("List() = %v; want [dup1]", got)
+	}
+}
+
 func TestAddKeepsTheContent(t *testing.T) {
 	s := openStore(t, t.TempDir(), 0)
 	m := message("abc", "work-alerts", "Backup", "line one\nline two", 1700000000)

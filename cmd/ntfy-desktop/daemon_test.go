@@ -6,7 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,11 +19,13 @@ import (
 
 	"github.com/maurorosero/ntfy-desktop/internal/tray"
 
+	"github.com/maurorosero/ntfy-desktop/internal/config"
 	"github.com/maurorosero/ntfy-desktop/internal/history"
 	"github.com/maurorosero/ntfy-desktop/internal/i18n"
 	"github.com/maurorosero/ntfy-desktop/internal/ntfy"
 	"github.com/maurorosero/ntfy-desktop/internal/pause"
 	"github.com/maurorosero/ntfy-desktop/internal/queue"
+	"github.com/maurorosero/ntfy-desktop/internal/state"
 )
 
 // fakeHistory is the store the daemon writes to: it records the calls instead of
@@ -680,5 +686,76 @@ func TestTheAlarmRunsWithTheNotification(t *testing.T) {
 	})
 	if rang != 0 {
 		t.Errorf("the alarm ran %d times while paused; want 0", rang)
+	}
+}
+
+// TestEachTopicResumesFromItsOwnCursor is the regression of the re-delivery bug.
+//
+// The protocol takes one since for a whole subscription, and a since belongs to
+// one topic: sharing it made the server answer the others from the beginning of
+// their cache, so a restart re-notified what had already been read. It stayed
+// quiet while the history discarded the copies; once the history was emptied
+// from the menu, everything came back.
+//
+// The check is the request each topic makes: its own cursor, never another one's.
+func TestEachTopicResumesFromItsOwnCursor(t *testing.T) {
+	pedidos := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tema := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/json")
+		pedidos <- tema + "?since=" + r.URL.Query().Get("since")
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	cursors, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open() = %v; want no error", err)
+	}
+	if err := cursors.Set("ops", "ID-OPS", time.Unix(1000, 0)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+	if err := cursors.Set("builds", "ID-BUILDS", time.Unix(2000, 0)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+
+	cfg := config.Config{ServerURL: srv.URL, Topics: []string{"ops", "builds"}, LogLevel: "error"}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	reconectar := newReconnect()
+	var wg sync.WaitGroup
+	for _, tema := range cfg.Topics {
+		wg.Add(1)
+		go func(tema string) {
+			defer wg.Done()
+			subscribeTopic(ctx, log, cfg, tema, cursors, reconectar, ports{})
+		}(tema)
+	}
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	vistos := map[string]string{}
+	for len(vistos) < len(cfg.Topics) {
+		select {
+		case pedido := <-pedidos:
+			tema, since, _ := strings.Cut(pedido, "?since=")
+			vistos[tema] = since
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of %d subscriptions arrived: %v", len(vistos), len(cfg.Topics), vistos)
+		}
+	}
+
+	if vistos["ops"] != "ID-OPS" {
+		t.Errorf("ops resumed from %q; want its own cursor ID-OPS", vistos["ops"])
+	}
+	if vistos["builds"] != "ID-BUILDS" {
+		t.Errorf("builds resumed from %q; want its own cursor ID-BUILDS", vistos["builds"])
 	}
 }

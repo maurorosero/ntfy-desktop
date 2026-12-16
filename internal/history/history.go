@@ -491,6 +491,20 @@ func (s *Store) store(topic string, e Entry) error {
 // storeLocked writes e and keeps the memory in step with it. The caller holds
 // the lock.
 func (s *Store) storeLocked(tf *topicFile, e Entry) error {
+	// A message the topic already holds, unchanged, is not written again: the
+	// subscription re-delivers what it resumed from, and appending it a second
+	// time makes the file say something the bus did not. A copy that differs —
+	// marked as read, say — does go through: the file is a log and folding it
+	// keeps the newest copy of each id.
+	for i := range tf.entries {
+		if tf.entries[i].ID == e.ID {
+			if tf.entries[i] == e {
+				return nil
+			}
+			break
+		}
+	}
+
 	// A file that could not be read is not appended to: it is replaced by what
 	// the store has, so the next start does not find the same garbage again.
 	if tf.corrupt {

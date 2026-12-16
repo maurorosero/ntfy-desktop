@@ -5,12 +5,19 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
 
 func at(hour int) time.Time {
 	return time.Date(2026, 12, 15, hour, 0, 0, 0, time.UTC)
+}
+
+// stamp is the cursor time as the subscription sends it when it covers more
+// than one topic: seconds since the epoch.
+func stamp(hour int) string {
+	return strconv.FormatInt(at(hour).Unix(), 10)
 }
 
 func open(t *testing.T, dir string) *Store {
@@ -27,27 +34,29 @@ func TestResume(t *testing.T) {
 		name    string
 		cursors map[string]Cursor
 		topics  []string
-		wantID  string
+		want    string
 		comment string
 	}{
 		{
 			name:   "no cursor at all",
 			topics: []string{"ops"},
-			wantID: "",
+			want:   "",
 		},
 		{
 			name:    "one topic",
 			cursors: map[string]Cursor{"ops": {ID: "m3", Time: at(9)}},
 			topics:  []string{"ops"},
-			wantID:  "m3",
+			want:    "m3",
+			comment: "one topic resumes from the id, which is exact",
 		},
 		{
 			name: "a configured topic without a cursor contributes nothing",
 			cursors: map[string]Cursor{
 				"ops": {ID: "m3", Time: at(9)},
 			},
-			topics: []string{"ops", "other"},
-			wantID: "m3",
+			topics:  []string{"ops", "other"},
+			want:    stamp(9),
+			comment: "several topics resume from the time, not from an id",
 		},
 		{
 			name: "two topics share the oldest of their cursors",
@@ -56,7 +65,7 @@ func TestResume(t *testing.T) {
 				"builds": {ID: "b1", Time: at(7)},
 			},
 			topics:  []string{"ops", "builds"},
-			wantID:  "b1",
+			want:    stamp(7),
 			comment: "the older cursor cannot skip either topic",
 		},
 		{
@@ -66,7 +75,7 @@ func TestResume(t *testing.T) {
 				"builds": {ID: "b1", Time: at(7)},
 			},
 			topics: []string{"builds", "ops"},
-			wantID: "b1",
+			want:   stamp(7),
 		},
 		{
 			name: "a stored topic that is no longer configured is ignored",
@@ -74,7 +83,7 @@ func TestResume(t *testing.T) {
 				"other": {ID: "x1", Time: at(1)},
 			},
 			topics: []string{"ops"},
-			wantID: "",
+			want:   "",
 		},
 	}
 
@@ -86,8 +95,8 @@ func TestResume(t *testing.T) {
 					t.Fatalf("Set(%q, %q) = %v; want no error", topic, cur.ID, err)
 				}
 			}
-			if got := s.Resume(c.topics); got != c.wantID {
-				t.Errorf("Resume(%v) = %q; want %q (%s)", c.topics, got, c.wantID, c.comment)
+			if got := s.Resume(c.topics); got != c.want {
+				t.Errorf("Resume(%v) = %q; want %q (%s)", c.topics, got, c.want, c.comment)
 			}
 		})
 	}
