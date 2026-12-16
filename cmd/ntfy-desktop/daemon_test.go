@@ -193,6 +193,43 @@ func TestDeliverStoresOnlyMessages(t *testing.T) {
 
 // TestDeliverShowsAndQueues checks that the history does not replace the rest of
 // the delivery: the notification is still shown and a decision is still queued.
+// TestDeliverDropsWhatWasAlreadyRead is the guard against the server answering
+// from the beginning of its cache: a message older than the cursor was read
+// before this connection existed, so it is not shown again.
+func TestDeliverDropsWhatWasAlreadyRead(t *testing.T) {
+	log, _ := newTestLogger()
+	mostrados := 0
+	p := ports{
+		show:   func(context.Context, ntfy.Message) error { mostrados++; return nil },
+		hist:   &fakeHistory{},
+		cur:    &fakeCursor{},
+		muted:  func() bool { return false },
+		resume: time.Date(2026, 12, 16, 9, 19, 0, 0, time.UTC),
+	}
+
+	viejo := ntfy.Message{ID: "viejo", Event: "message", Topic: "mrhome", Message: "de ayer",
+		Time: time.Date(2026, 12, 16, 9, 18, 0, 0, time.UTC).Unix()}
+	deliver(context.Background(), log, viejo, p)
+	if mostrados != 0 {
+		t.Errorf("a message from before the cursor was shown %d time(s); want 0", mostrados)
+	}
+
+	nuevo := ntfy.Message{ID: "nuevo", Event: "message", Topic: "mrhome", Message: "de ahora",
+		Time: time.Date(2026, 12, 16, 9, 20, 0, 0, time.UTC).Unix()}
+	deliver(context.Background(), log, nuevo, p)
+	if mostrados != 1 {
+		t.Errorf("a message after the cursor was shown %d time(s); want 1", mostrados)
+	}
+
+	// Sin cursor no hay línea que respetar: todo lo que llega es nuevo.
+	libre := p
+	libre.resume = time.Time{}
+	deliver(context.Background(), log, viejo, libre)
+	if mostrados != 2 {
+		t.Errorf("without a cursor the message was shown %d time(s) in total; want 2", mostrados)
+	}
+}
+
 func TestDeliverShowsAndQueues(t *testing.T) {
 	cases := []struct {
 		name      string

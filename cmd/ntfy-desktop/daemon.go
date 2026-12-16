@@ -73,6 +73,10 @@ type ports struct {
 	// alarm is the sound of one message, chosen by priority. It runs with the
 	// notification and stops with it.
 	alarm func(context.Context, ntfy.Message)
+	// resume is how far the topic had been read when this subscription started.
+	// The server answers a since it cannot resolve from the beginning of its
+	// cache, and those messages are not new: they are here to be dropped.
+	resume time.Time
 }
 
 // runDaemon is the command the service unit starts: it reads the configuration,
@@ -292,8 +296,17 @@ func subscribeTopic(
 
 	for {
 		since := ""
+		mio := p
+		mio.resume = time.Time{}
 		if cursors != nil {
 			since = cursors.Resume(solo.Topics)
+			if since != "" {
+				// What was already read is the line this connection must not cross
+				// back over, however the server answers.
+				if cuando, ok := cursors.Time(topic); ok {
+					mio.resume = cuando
+				}
+			}
 		}
 		if since != "" {
 			log.Info("resuming the subscription from the read cursor", "topic", topic, "since", since)
@@ -313,7 +326,7 @@ func subscribeTopic(
 
 		client := ntfy.New(solo, ntfy.WithSince(since))
 		msgs, failures := client.Subscribe(subCtx)
-		supervise(subCtx, log, msgs, failures, p)
+		supervise(subCtx, log, msgs, failures, mio)
 		stopSub()
 		<-reconectando
 
@@ -509,6 +522,13 @@ func deliver(ctx context.Context, log *slog.Logger, m ntfy.Message, p ports) {
 		// Open, keepalive and the rest are not messages: the history is for what
 		// a person could have read.
 		log.Debug("event without a message", "event", m.Event)
+		return
+	}
+	// A message older than the cursor was read before this connection started. The
+	// server sends them when the since it was given is not in its cache, and showing
+	// them would make every reconnect look like a fresh start.
+	if !p.resume.IsZero() && time.Unix(m.Time, 0).Before(p.resume) {
+		log.Debug("message before the cursor, dropped", "message", m.ID, "topic", m.Topic)
 		return
 	}
 
