@@ -42,8 +42,30 @@ type fakeHistory struct {
 // fakeCursor records where the daemon says it has read up to, so a test can
 // check the cursor without touching a file.
 type fakeCursor struct {
-	mu     sync.Mutex
-	topics map[string]string
+	mu        sync.Mutex
+	topics    map[string]string
+	delivered map[string][]string
+}
+
+func (f *fakeCursor) Delivered(topic, id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, visto := range f.delivered[topic] {
+		if visto == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeCursor) MarkDelivered(topic, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.delivered == nil {
+		f.delivered = map[string][]string{}
+	}
+	f.delivered[topic] = append(f.delivered[topic], id)
+	return nil
 }
 
 func (f *fakeCursor) Set(topic, id string, when time.Time) error {
@@ -196,6 +218,33 @@ func TestDeliverStoresOnlyMessages(t *testing.T) {
 // TestDeliverDropsWhatWasAlreadyRead is the guard against the server answering
 // from the beginning of its cache: a message older than the cursor was read
 // before this connection existed, so it is not shown again.
+// TestDeliverKeepsWhatWasDeliveredOutOfTheHistory is the same-second case: ntfy
+// answers a since with everything sharing its second, so messages already handed
+// over come back. The history the person may clear cannot be what stops them.
+func TestDeliverKeepsWhatWasDeliveredOutOfTheHistory(t *testing.T) {
+	log, _ := newTestLogger()
+	mostrados := 0
+	cur := &fakeCursor{}
+	p := ports{
+		show:   func(context.Context, ntfy.Message) error { mostrados++; return nil },
+		hist:   &fakeHistory{}, // vacío, como después de limpiar el menú
+		cur:    cur,
+		muted:  func() bool { return false },
+		resume: time.Date(2026, 12, 16, 9, 19, 16, 0, time.UTC),
+	}
+	m := ntfy.Message{ID: "3SVwfRZU6aNf", Event: "message", Topic: "mrhome", Message: "nsinfra dns recuperado",
+		Time: time.Date(2026, 12, 16, 9, 19, 16, 0, time.UTC).Unix()}
+
+	deliver(context.Background(), log, m, p)
+	deliver(context.Background(), log, m, p) // la misma, otra vez
+	if mostrados != 1 {
+		t.Errorf("the message was shown %d time(s); want 1: the second delivery is the server repeating itself", mostrados)
+	}
+	if !cur.Delivered("mrhome", "3SVwfRZU6aNf") {
+		t.Error("the message was not recorded as delivered")
+	}
+}
+
 func TestDeliverDropsWhatWasAlreadyRead(t *testing.T) {
 	log, _ := newTestLogger()
 	mostrados := 0
