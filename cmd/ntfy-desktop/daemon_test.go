@@ -689,6 +689,67 @@ func TestTheAlarmRunsWithTheNotification(t *testing.T) {
 	}
 }
 
+// TestReconnectKeepsTheCursor is the other half of the same bug: the menu's
+// Reconnect drops the subscription and builds it again, so it has to resume from
+// the cursor and not from the beginning of the cache.
+func TestReconnectKeepsTheCursor(t *testing.T) {
+	pedidos := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pedidos <- r.URL.Query().Get("since")
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	cursors, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("state.Open() = %v; want no error", err)
+	}
+	if err := cursors.Set("ops", "ID-OPS", time.Unix(1000, 0)); err != nil {
+		t.Fatalf("Set() = %v; want no error", err)
+	}
+
+	cfg := config.Config{ServerURL: srv.URL, Topics: []string{"ops"}, LogLevel: "error"}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	reconectar := newReconnect()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		subscribeTopic(ctx, log, cfg, "ops", cursors, reconectar, ports{})
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	esperar := func(que string) string {
+		select {
+		case since := <-pedidos:
+			return since
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no llegó la suscripción %s", que)
+			return ""
+		}
+	}
+
+	if got := esperar("inicial"); got != "ID-OPS" {
+		t.Fatalf("the first subscription resumed from %q; want ID-OPS", got)
+	}
+
+	reconectar.fire()
+
+	if got := esperar("tras reconectar"); got != "ID-OPS" {
+		t.Errorf("after Reconnect it resumed from %q; want its own cursor ID-OPS: a reconnect must not read the cache back", got)
+	}
+}
+
 // TestEachTopicResumesFromItsOwnCursor is the regression of the re-delivery bug.
 //
 // The protocol takes one since for a whole subscription, and a since belongs to
