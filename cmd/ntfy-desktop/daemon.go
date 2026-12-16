@@ -172,13 +172,10 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		log.Info("running as a user service", "unit", service.Unit)
 	}
 
-	reconnect := make(chan struct{}, 1)
-	requestReconnect := func() {
-		select {
-		case reconnect <- struct{}{}:
-		default: // one request is enough: a second would reconnect again for nothing
-		}
-	}
+	// Every topic has its own subscription, so a reconnect is a broadcast: a
+	// plain channel would wake only one of them.
+	reconnect := newReconnect()
+	requestReconnect := reconnect.fire
 
 	trayIcon, stopTray := startTray(runCtx, log, tr, cancel)
 	defer stopTray()
@@ -260,40 +257,97 @@ func serve(ctx context.Context, log *slog.Logger, tr *i18n.Translator, env platf
 		}
 	}
 
-	// Each pass is one subscription: the client is built again with the cursor as
-	// it is on disk now, which is what makes a reconnect worth anything. The loop
-	// ends only when the program does.
+	// One subscription per topic. The protocol takes a single since for a whole
+	// subscription, and a since belongs to one topic: sharing it makes the server
+	// answer the others from the beginning of their cache, which re-notified what
+	// had already been read — the more so once the history was emptied.
+	p := ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted, alarm: ring(log, cfg, alarm)}
+	var subs sync.WaitGroup
+	for _, topic := range cfg.Topics {
+		subs.Add(1)
+		go func(topic string) {
+			defer subs.Done()
+			subscribeTopic(runCtx, log, cfg, topic, cursors, reconnect, p)
+		}(topic)
+	}
+	subs.Wait()
+}
+
+// subscribeTopic keeps one topic subscribed, from its own cursor, until ctx ends.
+//
+// Each pass is one subscription: the client is built again with the cursor as it
+// is on disk now, which is what makes a reconnect worth anything. The loop ends
+// only when the program does.
+func subscribeTopic(
+	ctx context.Context,
+	log *slog.Logger,
+	cfg config.Config,
+	topic string,
+	cursors *state.Store,
+	reconnect *reconnect,
+	p ports,
+) {
+	solo := cfg
+	solo.Topics = []string{topic}
+
 	for {
 		since := ""
 		if cursors != nil {
-			since = cursors.Resume(cfg.Topics)
+			since = cursors.Resume(solo.Topics)
 		}
 		if since != "" {
-			log.Info("resuming the subscription from the read cursor", "since", since)
+			log.Info("resuming the subscription from the read cursor", "topic", topic, "since", since)
 		}
 
-		subCtx, stopSub := context.WithCancel(runCtx)
-		reconnecting := make(chan struct{})
+		subCtx, stopSub := context.WithCancel(ctx)
+		reconectando := make(chan struct{})
 		go func() {
-			defer close(reconnecting)
+			defer close(reconectando)
 			select {
-			case <-reconnect:
-				log.Info("reconnecting the subscription")
+			case <-reconnect.pending():
+				log.Info("reconnecting the subscription", "topic", topic)
 			case <-subCtx.Done():
 			}
 			stopSub()
 		}()
 
-		client := ntfy.New(cfg, ntfy.WithSince(since))
+		client := ntfy.New(solo, ntfy.WithSince(since))
 		msgs, failures := client.Subscribe(subCtx)
-		supervise(subCtx, log, msgs, failures, ports{show: show, submit: submit, hist: hist, cur: cursors, stale: stale, muted: gate.Muted, alarm: ring(log, cfg, alarm)})
+		supervise(subCtx, log, msgs, failures, p)
 		stopSub()
-		<-reconnecting
+		<-reconectando
 
-		if runCtx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 	}
+}
+
+// reconnect is the tray's reconnect order, which every subscription has to hear.
+// A plain channel wakes one receiver; this one wakes them all and leaves a fresh
+// channel behind for the next order.
+type reconnect struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func newReconnect() *reconnect {
+	return &reconnect{ch: make(chan struct{})}
+}
+
+// pending is the channel that closes when a reconnect is asked for.
+func (r *reconnect) pending() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ch
+}
+
+// fire wakes every subscription waiting on pending.
+func (r *reconnect) fire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	close(r.ch)
+	r.ch = make(chan struct{})
 }
 
 // openHistory opens the store under the user's cache directory. A store that
