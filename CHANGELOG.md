@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nothing yet.
 
+## [0.4.4] - 2026-12-16
+
+### Fixed
+
+- Un mensaje ya entregado no se vuelve a mostrar, aunque el historial se haya vaciado desde el menú.
+- La suscripción de ntfy contesta con todo lo que comparte el segundo del `since` —y con el topic entero cuando no puede resolver el id—, así que al reconectar volvían mensajes ya vistos. Hasta ahora los frenaba el historial, que es justo lo que el menú puede vaciar: al limpiarlo, la próxima reconexión los mostraba otra vez.
+- El cliente ahora guarda aparte los identificadores que ya entregó, sin depender del historial, y el historial que exista al arrancar se marca como entregado para que la primera conexión tras actualizar tampoco repita.
+
 ## [0.4.3] - 2026-12-16
 
 ### Fixed
@@ -235,5 +243,6 @@ First public skeleton. The binary does not connect to an ntfy server yet.
 [0.4.1]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.1
 [0.4.2]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.2
 [0.4.3]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.3
-[Unreleased]: https://github.com/maurorosero/ntfy-desktop/compare/v0.4.3...HEAD
+[0.4.4]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.4.4
+[Unreleased]: https://github.com/maurorosero/ntfy-desktop/compare/v0.4.4...HEAD
 [0.0.1]: https://github.com/maurorosero/ntfy-desktop/releases/tag/v0.0.1
